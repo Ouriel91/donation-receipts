@@ -934,14 +934,14 @@ def reviewed_oc_pair(rows, entries, state, receipts_base, original, copied, *, y
             'amount': str(amount.normalize())}
 
 
-def filter_verified_pdf_rows(wb, entries, rows, state, receipts_base, *, year=None):
+def filter_verified_pdf_rows(wb, entries, rows, state, receipts_base, *, year=None, preserve_ids=()):
     """Retain the first publication for SHA matches and verified O/C pairs.
 
     Retain every excluded row and its manual cells in place using the existing
     hidden-copy bookkeeping. Only source ownership follows the retained row.
     """
     order={ws.title:i for i,ws in enumerate(wb)}
-    rank={key:(order[ws.title],row) for key,(ws,row) in rows.items()}
+    rank={key:(key not in preserve_ids,order[ws.title],row) for key,(ws,row) in rows.items()}
     pairs = _original_copy_pairs(rows, entries, state, receipts_base)
     # Explicit O/C evidence takes precedence over a generic logical match.
     for key, value in _verified_identity_pairs(rows, entries, state, receipts_base).items():
@@ -1236,6 +1236,11 @@ def stamp_published_locations(wb, entries, rows):
     for title, published in positions.items():
         ws = wb[title]
         col = _column(ws, SORT_ROW)
+        header = ws.cell(1, col)
+        if header.font.sz != 11:
+            font = copy(header.font)
+            font.sz = 11
+            header.font = font
         ws.column_dimensions[openpyxl.utils.get_column_letter(col)].hidden = True
         for row in range(2, ws.max_row + 1):
             ws.cell(row, col).value = row if row in published else None
@@ -2096,9 +2101,10 @@ def write_index(wb, entries):
             archive_col = headers(month).get(ARCHIVE)
             skip = {r for r in range(2, month.max_row+1) if archive_col and month.cell(r, archive_col).value}
             _apply_primary_layout(month, skip_rows=skip)
-    if INDEX in wb.sheetnames:
+    index_position = wb.index(wb[INDEX]) if INDEX in wb.sheetnames else None
+    if index_position is not None:
         wb.remove(wb[INDEX])
-    ws = wb.create_sheet(INDEX)
+    ws = wb.create_sheet(INDEX, index=index_position)
     ws.append(['Donation ID', 'Publication v1'])
     for key, entry in sorted(entries.items()):
         ws.append([key, json.dumps(entry, sort_keys=True, ensure_ascii=True)])
@@ -2206,7 +2212,7 @@ def interactive_signature(wb):
             for ws in wb if ws['A1'].value == MARKER or SORT_ROW in [cell.value for cell in ws[1]]]
 
 
-def replace_verified(path, before, wb, *, backup_dir=None):
+def replace_verified(path, before, wb, *, backup_dir=None, before_commit=None):
     report_stage('PUBLISH')
     path.parent.mkdir(parents=True, exist_ok=True)
     staging_parent = safe_path(backup_dir) if backup_dir is not None else path.parent
@@ -2239,6 +2245,11 @@ def replace_verified(path, before, wb, *, backup_dir=None):
             if backup.read_bytes() != before:
                 raise ValueError('Backup verification failed')
         # The index is committed in precisely the same atomic replacement as rows.
+        raw = candidate.read_bytes()
+        if before_commit is not None:
+            before_commit(digest(raw))
+            if (path.read_bytes() if path.exists() else None) != before:
+                raise ValueError('Workbook changed before commit; close Excel before retry')
         emit('PUBLISH', 'commit_begin')
-        atomic_bytes(path, candidate.read_bytes())
+        atomic_bytes(path, raw)
         emit('PUBLISH', 'verified')

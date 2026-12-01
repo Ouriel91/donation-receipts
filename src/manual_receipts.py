@@ -1,6 +1,6 @@
 """User-private incremental intake for independently obtained PDF receipts."""
 from dataclasses import asdict
-from datetime import date
+from datetime import date, datetime, timezone
 import json
 from pathlib import Path
 import re
@@ -174,18 +174,25 @@ def _source(base, relative):
     return path
 
 
-def run_manual(scope, year, *, fresh=False, decisions=None, retry_review=False):
+def run_manual(scope, year=None, *, fresh=False, decisions=None, retry_review=False, all_affected=False, lock_owner=None):
+    requested_year = year
+    if year is None:
+        if not all_affected or fresh or decisions:
+            raise ValueError('Select a manual review or report year')
+        year = datetime.now(timezone.utc).year
     if not 1900 <= year <= 9998:
         raise ValueError('Invalid manual report year')
     scope.require()
     base = safe_path(scope.receipts / 'manual')
     inbox = safe_path(base / 'inbox')
     review = safe_path(base / 'review')
-    inbox.mkdir(parents=True, exist_ok=True)
-    review.mkdir(parents=True, exist_ok=True)
     intake_path = safe_path(scope.runtime / 'manual-intake.json')
     catalog_path = safe_path(scope.runtime / 'sync-manual.json')
-    with operational_lock(scope.runtime):
+    from src.sync_state import track_run
+    with operational_lock(scope.runtime, owner=lock_owner), track_run(scope.runtime, 'manual', [requested_year, all_affected]) as (
+            stages, report_stamps):
+        inbox.mkdir(parents=True, exist_ok=True)
+        review.mkdir(parents=True, exist_ok=True)
         intake, catalog = _state(intake_path), _state(catalog_path)
         if decisions:
             _apply_review(scope, base, year, intake, intake_path, catalog, catalog_path, decisions)
@@ -285,14 +292,29 @@ def run_manual(scope, year, *, fresh=False, decisions=None, retry_review=False):
                 review_items[key] = {**entry, 'stage': 'review', 'reason': entry['fresh_review_reason']}
         review_items.update({f'{key}:duplicate': entry
                              for key, entry in intake.get('duplicates', {}).items()})
-        counts = publish(scope.receipts, scope.reports, scope.accounts, 'manual', year,
-                         scope.runtime, public_registry=scope.registry, user=scope.user,
-                         identity_scope=f'{scope.user}/manual', prepared_catalog=(catalog_path, catalog),
-                         manual_review=review_items)
+        years = {requested_year} if requested_year is not None else set()
+        if all_affected:
+            years.update(date.year for entry in catalog['documents'].values()
+                         if (date := donation_date(effective_metadata(entry))) is not None)
+            for path in (scope.reports / 'manual').glob('*'):
+                if re.fullmatch(r'[0-9]{4}', path.name) and 1900 <= int(path.name) <= 9998:
+                    if annual_report(scope.reports, 'manual', int(path.name)).is_file():
+                        years.add(int(path.name))
+        from collections import Counter
+        counts = Counter()
+        for tax_year in sorted(years):
+            counts.update(publish(scope.receipts, scope.reports, scope.accounts, 'manual', tax_year,
+                                  scope.runtime, public_registry=scope.registry, user=scope.user,
+                                  identity_scope=f'{scope.user}/manual', prepared_catalog=(catalog_path, catalog),
+                                  manual_review=review_items, report_stamps=report_stamps))
         counts['manual_review'] = sum(item['stage'] == 'review' for item in review_items.values())
         counts['manual_review_copies_removed'] = cleaned
         counts.update(manual_ingested=processed, manual_duplicates=duplicates, manual_review_promoted=retried)
-        return counts
+        stages['pending'] = counts['manual_review']
+        stages['publication'] = 'changed' if counts['reports_updated'] else 'unchanged'
+        if all_affected:
+            return {**counts, 'affected_years': sorted(years)}
+        return dict(counts)
 
 
 def _apply_review(scope, base, year, intake, intake_path, catalog, catalog_path, path):

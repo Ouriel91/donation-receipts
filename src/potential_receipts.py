@@ -1,11 +1,13 @@
 """Discover link-only receipt candidates and keep a local review workbook."""
 import base64
 import binascii
-from contextlib import closing
+from contextlib import ExitStack, closing, nullcontext
+from copy import copy
 from datetime import datetime, timedelta, timezone
 from hashlib import sha256
 from html.parser import HTMLParser
 from io import BytesIO
+import json
 import os
 import re
 from urllib.parse import quote
@@ -18,7 +20,7 @@ from openpyxl.cell.cell import ILLEGAL_CHARACTERS_RE
 from openpyxl.worksheet.datavalidation import DataValidation
 
 from src.account_config import load_account_config
-from src.private_runtime import atomic_bytes, file_lock, safe_path
+from src.private_runtime import atomic_json, operational_lock, atomic_bytes, file_lock, safe_path
 from src.providers.gmail_auth import get_gmail_credentials
 from src.providers.gmail_provider import _execute_with_rate_limit_retry, _parse_arrival_date, _parse_date
 
@@ -266,11 +268,11 @@ def _write_report(path, workbook, before):
     atomic_bytes(path, output.getvalue())
 
 
-def relocate_report(reports_dir, account, year):
+def relocate_report(reports_dir, account, year, *, runtime=None):
     """Move the old workbook offline, preserving legacy choices as literal values."""
     legacy, destination = _report_paths(reports_dir, account, year)
     destination.parent.mkdir(parents=True, exist_ok=True)
-    with file_lock(destination.with_suffix('.lock')):
+    with (operational_lock(runtime) if runtime is not None else nullcontext()), file_lock(destination.with_suffix('.lock')):
         # The old release uses this lock. Hold both while updating and moving it.
         if legacy != destination and legacy.parent.is_dir():
             with file_lock(legacy.with_suffix('.lock')):
@@ -357,48 +359,91 @@ def _scoped_report(before, address, account):
         raise
 
 
-def _scan(messages, query, sheet, address, account=None):
+def _scan(messages, query, sheet, address, account=None, *, pending=None):
     seen = {key for key, source in sheet.iter_rows(min_row=2, min_col=8, max_col=9, values_only=True)
             if source == account}
     added = 0
+    pending_keys = set(pending or ())
+
+    def inspect(key):
+        nonlocal added
+        if not _MESSAGE_ID.fullmatch(key) or key in seen:
+            if pending is not None:
+                pending.discard(key)
+            return
+        seen.add(key)
+        try:
+            detail = _execute_with_rate_limit_retry(messages.get(userId='me', id=key, format='full'))
+        except HttpError as exc:
+            if exc.resp.status != 404:
+                raise
+            if pending is not None:
+                pending.add(key)
+            return
+        if detail.get('id') != key:
+            raise ValueError('Gmail message identity changed')
+        if pending is not None:
+            pending.discard(key)
+        candidate = _candidate(messages, detail)
+        if not candidate:
+            return
+        sheet.append([*candidate, 'פתיחה ב־Gmail', _STATUSES[0], key])
+        if account is not None:
+            sheet.cell(sheet.max_row, 9, account)
+        for cell in sheet[sheet.max_row][:9 if account else 8]:
+            cell.value = ILLEGAL_CHARACTERS_RE.sub('', cell.value)
+            cell.data_type = 's'
+        thread = detail.get('threadId', '')
+        anchor = thread if _MESSAGE_ID.fullmatch(thread) else key
+        sheet.cell(sheet.max_row, 6).hyperlink = (
+            f'https://mail.google.com/mail/u/?authuser={quote(address, safe="")}#all/{anchor}')
+        sheet.cell(sheet.max_row, 6).style = 'Hyperlink'
+        added += 1
+
+    for key in sorted(pending_keys):
+        inspect(key)
+    if query is None:
+        return added
     page = {}
     while True:
         response = _execute_with_rate_limit_retry(messages.list(
             userId='me', q=query, includeSpamTrash=False, **page))
         for item in response.get('messages', []):
-            key = item['id']
-            if not _MESSAGE_ID.fullmatch(key) or key in seen:
-                continue
-            seen.add(key)
-            try:
-                detail = _execute_with_rate_limit_retry(messages.get(userId='me', id=key, format='full'))
-            except HttpError as exc:
-                if exc.resp.status == 404:
-                    continue
-                raise
-            if detail.get('id') != key:
-                raise ValueError('Gmail message identity changed')
-            candidate = _candidate(messages, detail)
-            if candidate:
-                sheet.append([*candidate, 'פתיחה ב־Gmail', _STATUSES[0], key])
-                if account is not None:
-                    sheet.cell(sheet.max_row, 9, account)
-                for cell in sheet[sheet.max_row][:9 if account else 8]:
-                    cell.value = ILLEGAL_CHARACTERS_RE.sub('', cell.value)
-                    cell.data_type = 's'
-                thread = detail.get('threadId', '')
-                anchor = thread if _MESSAGE_ID.fullmatch(thread) else key
-                sheet.cell(sheet.max_row, 6).hyperlink = (
-                    f'https://mail.google.com/mail/u/?authuser={quote(address, safe="")}#all/{anchor}')
-                sheet.cell(sheet.max_row, 6).style = 'Hyperlink'
-                added += 1
+            inspect(item['id'])
         token = response.get('nextPageToken')
         if not token:
             return added
         page = {'pageToken': token}
 
 
-def run_discovery(accounts_dir, reports_dir, account, year, *, delta=False, now=None, scoped=False):
+def _queue_keys(sheet, account):
+    return {key for key, source in sheet.iter_rows(min_row=2, min_col=8, max_col=9, values_only=True)
+            if source == account and isinstance(key, str) and _MESSAGE_ID.fullmatch(key)}
+
+
+def _recover_queue_rows(sheet, snapshot, expected, account):
+    """Recover missing rows, retaining any edits in the current workbook."""
+    restored = 0
+    with closing(load_workbook(BytesIO(snapshot))) as workbook:
+        _report_state(workbook)
+        for row in workbook[_SHEET].iter_rows(min_row=2, max_col=9):
+            if row[7].value not in expected or row[8].value != account:
+                continue
+            sheet.append([cell.value for cell in row])
+            for old, new in zip(row, sheet[sheet.max_row]):
+                new.data_type = old.data_type
+                if old.hyperlink:
+                    new.hyperlink = copy(old.hyperlink)
+                    new.style = 'Hyperlink'
+                if old.comment:
+                    new.comment = copy(old.comment)
+            restored += 1
+    return restored
+
+
+def run_discovery(accounts_dir, reports_dir, account, year, *, delta=False, now=None, scoped=False, runtime=None, lock_owner=None, initial_floor=None):
+    if runtime is not None and not scoped:
+        raise DiscoveryError('private_checkpoint_requires_account_scope')
     legacy, path = _report_paths(reports_dir, account, year)
     account_dir = safe_path(accounts_dir / account)
     if not account_dir.is_dir():
@@ -408,8 +453,15 @@ def run_discovery(accounts_dir, reports_dir, account, year, *, delta=False, now=
     now = now if now is not None else datetime.now(timezone.utc)
     start = datetime(year, 1, 1, tzinfo=zone)
     end = min(datetime(year + 1, 1, 1, tzinfo=zone), now)
-    path.parent.mkdir(parents=True, exist_ok=True)
-    with file_lock(path.with_suffix('.lock')):
+    with (operational_lock(runtime, owner=lock_owner) if runtime is not None else nullcontext()), ExitStack() as stack:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        stack.enter_context(file_lock(path.with_suffix('.lock')))
+        stages, report_stamps = {}, {}
+        if runtime is not None:
+            from src.sync_state import track_run
+
+            stages, report_stamps = stack.enter_context(track_run(
+                runtime, 'potential', [account, year], coverage=[f'potential-{account}-{year}.json']))
         if ((legacy != path and legacy.exists())
                 or (not path.exists() and any(_legacy_reports(path)))):
             raise DiscoveryError('legacy_report_requires_relocation')
@@ -435,23 +487,126 @@ def run_discovery(accounts_dir, reports_dir, account, year, *, delta=False, now=
             checkpoint_cell = workbook[_STATE]['A2']
         with closing(workbook):
             checkpoint = checkpoint_cell.value
+            sheet = workbook[_SHEET]
+            private_path = (safe_path(runtime / f'potential-{account}-{year}.json')
+                            if runtime is not None else None)
+            pending = set()
+            previous_keys = set()
+            active = None
+            owner = sha256(address.encode()).hexdigest()
+            year_start = start
+            scope_floor = None
+            restored = 0
+            snapshot_path = (safe_path(runtime / 'report-backups' / 'potential' / str(year) / f'{account}-{path.name}')
+                             if runtime is not None else None)
+            if private_path is not None and private_path.exists():
+                state = json.loads(private_path.read_bytes())
+                if (state.get('version') != 1 or state.get('account') != account
+                        or state.get('year') != year or state.get('owner') != owner
+                        or not isinstance(state.get('rows'), list)
+                        or not isinstance(state.get('pending'), list)
+                        or any(not isinstance(key, str) or not _MESSAGE_ID.fullmatch(key)
+                               for key in state['rows'] + state['pending'])):
+                    raise DiscoveryError('invalid_private_checkpoint')
+                active = state.get('active')
+                scope_floor = state.get('scope_floor')
+                pending.update(state['pending'])
+                previous_keys.update(state['rows'])
+                present = _queue_keys(sheet, account)
+                if before is not None and set(state['rows']) <= present:
+                    checkpoint = state['checkpoint']
+                else:
+                    missing = previous_keys - present
+                    if snapshot_path.is_file():
+                        restored = _recover_queue_rows(sheet, snapshot_path.read_bytes(), missing, account)
+                    pending.update(missing - _queue_keys(sheet, account))
+                    checkpoint = None  # Replay from the queue's floor as well.
+            if initial_floor is not None and (initial_floor.utcoffset() is None or initial_floor > now):
+                raise DiscoveryError('invalid_discovery_floor')
+            if scope_floor is not None:
+                try:
+                    scope_floor = datetime.fromisoformat(scope_floor)
+                    if not year_start <= scope_floor <= datetime(year + 1, 1, 1, tzinfo=zone):
+                        raise ValueError
+                except (ValueError, TypeError):
+                    raise DiscoveryError('invalid_private_checkpoint') from None
+            elif checkpoint is not None:
+                scope_floor = year_start  # Legacy queues scanned from this year start.
+            if active is not None:
+                try:
+                    previous_start = datetime.fromisoformat(active['start'])
+                    previous_end = datetime.fromisoformat(active['end'])
+                    if not year_start <= previous_start < previous_end <= end:
+                        raise ValueError
+                except (KeyError, TypeError, ValueError):
+                    raise DiscoveryError('invalid_active_window') from None
+                if not delta and previous_start != year_start:
+                    # Annual reconciliation explicitly widens any incomplete
+                    # narrower Delta scan and keeps its durable pending keys.
+                    active = None
+            requested = year_start
+            if delta:
+                requested = (min(max(year_start, initial_floor), datetime(year + 1, 1, 1, tzinfo=zone))
+                             if initial_floor is not None else scope_floor or year_start)
+            if not active and scope_floor is not None and requested < scope_floor:
+                checkpoint = None
+            scope_floor = (scope_floor or year_start) if active else min(scope_floor or requested, requested)
+            start = scope_floor
             if checkpoint is not None:
                 try:
                     stamp = datetime.fromisoformat(checkpoint)
-                    if stamp.utcoffset() is None or stamp > now:
+                    if stamp.utcoffset() is None or not start <= stamp <= end:
                         raise ValueError
                 except (ValueError, TypeError):
                     raise DiscoveryError('invalid_report_checkpoint') from None
                 if delta:
                     start = max(start, stamp - timedelta(hours=48))
-            sheet = workbook[_SHEET]
-            added = 0
-            if start < end:
-                query = f'after:{int(start.timestamp()) - 1} before:{int(end.timestamp())} {_SEARCH}'
-                added = _scan(users.messages(), query, sheet, address, account if scoped else None)
-                checkpoint_cell.value = end.isoformat()
+            if active is not None:
+                start, end = previous_start, previous_end
+            elif private_path is not None and start < end:
+                # Keep the cutoff on provider failure. A partial listing is
+                # replayed inside this same window from its first page.
+                atomic_json(private_path, {
+                    'version': 1, 'account': account, 'year': year, 'owner': owner,
+                    'checkpoint': checkpoint, 'scope_floor': scope_floor.isoformat(),
+                    'rows': sorted(_queue_keys(sheet, account) | previous_keys),
+                    'pending': sorted(pending),
+                    'active': {'start': start.isoformat(), 'end': end.isoformat()},
+                })
             last_column = 'I' if scoped else 'H'
+            query = (f'after:{int(start.timestamp()) - 1} before:{int(end.timestamp())} {_SEARCH}'
+                     if start < end else None)
+            added = (_scan(users.messages(), query, sheet, address, account if scoped else None,
+                           **({'pending': pending} if private_path is not None else {}))
+                     if query is not None or pending else 0)
             sheet.auto_filter.ref = f'A1:{last_column}{sheet.max_row}'
-            if added or before is None or checkpoint != checkpoint_cell.value:
-                _write_report(path, workbook, before)
+            if private_path is None:
+                if query is not None:
+                    checkpoint_cell.value = end.isoformat()
+                if added or before is None or checkpoint != checkpoint_cell.value:
+                    _write_report(path, workbook, before)
+            else:
+                changed = bool(added or restored or before is None)
+                if changed:
+                    _write_report(path, workbook, before)
+                raw = path.read_bytes()
+                if not snapshot_path.is_file() or snapshot_path.read_bytes() != raw:
+                    snapshot_path.parent.mkdir(parents=True, exist_ok=True)
+                    atomic_bytes(snapshot_path, raw)
+                # Commit the workbook first. A crash replays by account/message key.
+                atomic_json(private_path, {
+                    'version': 1, 'account': account, 'year': year,
+                    'owner': owner,
+                    'checkpoint': end.isoformat() if query is not None else checkpoint,
+                    'scope_floor': scope_floor.isoformat(),
+                    'rows': sorted(_queue_keys(sheet, account) | previous_keys),
+                    'pending': sorted(pending),
+                })
+                from src.sync_workbook import signature
+                report_stamps[path.relative_to(safe_path(reports_dir)).as_posix()] = {
+                    'workbook_sha256': sha256(raw).hexdigest(),
+                    'content_digest': sha256(repr(signature(workbook)).encode()).hexdigest(),
+                    'digest_version': 1, 'changed': changed,
+                }
+                stages.update(discovery='durable', pending=len(pending), added=added, restored=restored)
     return added

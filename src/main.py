@@ -129,20 +129,9 @@ def _gmail_query(year: int | None, query: str | None) -> str | None:
 
 
 def _run_product(scope, year, account):
-    import subprocess
+    from src.product import run_product
 
-    command = [sys.executable, '-B', '-m', 'src.main', '--user', scope.user, '--year', str(year)]
-    accounts = [account] if account else [identifier(p.name) for p in scope.accounts.iterdir()
-                                          if not p.name.startswith('.') and p.is_dir()]
-    accounts.sort()
-    for source in accounts:
-        scope.require_account(source)
-    for source in accounts:
-        args = command + ['--account', source]
-        subprocess.run(args + ['--mode', 'full'], cwd=scope.project, check=True)
-        subprocess.run(args + ['--mode', 'potential-receipts'], cwd=scope.project, check=True)
-    for mode in ('manual', 'combined'):
-        subprocess.run(command + ['--mode', mode], cwd=scope.project, check=True)
+    return run_product(scope, GmailProvider, year=year, account=account)
 
 
 def main():
@@ -170,7 +159,8 @@ def main():
     parser.add_argument("--relocate-report", action="store_true",
                         help="Move the existing potential receipts workbook locally")
     parser.add_argument("--delta", action="store_true", help="Checkpoint-based incremental discovery and publication")
-    parser.add_argument("--plan", action="store_true", help="Sync only: read private checkpoint and pending counts without network or writes")
+    parser.add_argument("--plan", action="store_true", help="Read private discovery plans and pending counts without network or writes")
+    parser.add_argument("--discovery-floor", help="Initial attachment discovery floor (ISO timestamp with timezone)")
     parser.add_argument("--allowed-years", nargs="+", type=int, help="Sync only: authorized report years (default: requested year); checked before API/report writes")
     parser.add_argument("--resume-pending", action="store_true", help="Full or annual sync: reuse persisted source data without Gmail access")
     parser.add_argument("--refresh-base", action="store_true", help="Full resume only: build a fresh private base from current canonical and validated saved sources")
@@ -195,8 +185,10 @@ def main():
     selection.add_argument("--preview-identifier", action="append", metavar="SHA256")
     selection.add_argument("--refresh-identifier", action="append", metavar="SHA256")
     args = parser.parse_args()
-    if args.mode == "product" and args.delta:
-        parser.error("Product supports Full processing in this release candidate")
+    if args.discovery_floor is not None and args.mode != 'product-delta' and (args.mode != "sync" or not args.delta):
+        parser.error("--discovery-floor requires --mode product-delta or --mode sync --delta")
+    if args.mode == 'product' and (args.plan or args.delta):
+        parser.error('Use --mode product-delta for incremental processing or Plan Only')
     if args.rebuild:
         parser.error("Destructive rebuild is disabled for user data")
     if args.relocate_report and args.delta:
@@ -223,6 +215,38 @@ def main():
         manifest_path = scope.manifest
     except (ValueError, OSError) as exc:
         parser.exit(1, f"User or account setup incomplete ({type(exc).__name__})\n")
+    if args.mode == 'product-delta':
+        import json
+        from src.product import ProductFailure, run_product
+        from src.sync_state import SyncError
+
+        if args.year is not None or any(getattr(args, flag) for flag in (
+                'account', 'mailbox', 'dry_run', 'query', 'reprocess', 'relocate_report',
+                'delta', 'resume_pending', 'refresh_base', 'allowed_years', 'diagnose_review',
+                'retry_review', 'fresh_extraction', 'manual_decisions', 'approve_identifier',
+                'clear_manual_tax', 'exclude_manual', 'restore_manual', 'approve_amount',
+                'approve_section46', 'revoke_amount', 'revoke_section46', 'approve_oc_pair',
+                'revoke_oc_pair', 'preview_identifier', 'refresh_identifier')):
+            parser.error('ProductDelta accepts --user, --plan and --discovery-floor')
+        try:
+            summary = run_product(scope, GmailProvider, plan=args.plan, initial_floor=args.discovery_floor)
+        except ProductFailure as exc:
+            print(json.dumps(exc.summary, ensure_ascii=True))
+            sys.exit(1)
+        except KeyboardInterrupt:
+            print(json.dumps({'user': scope.user, 'status': 'interrupted'}))
+            sys.exit(130)
+        except Exception as exc:
+            summary = {'user': scope.user, 'status': 'failed',
+                       'reason': exc.code if isinstance(exc, SyncError) else type(exc).__name__}
+            if summary['reason'] == 'discovery_floor_required':
+                summary['action'] = 'Supply --discovery-floor as an ISO 8601 timestamp with timezone'
+            print(json.dumps(summary, ensure_ascii=True))
+            sys.exit(1)
+        print(json.dumps(summary, ensure_ascii=True))
+        if summary['status'] == 'partial':
+            sys.exit(2)
+        return
     if args.exclude_manual or args.restore_manual:
         if (args.mode != 'manual' or args.account is not None or args.year is None or not 1900 <= args.year <= 9998
                 or args.exclude_manual and args.restore_manual
@@ -254,7 +278,20 @@ def main():
                 from src.combined_report import run_combined
                 print(run_combined(scope, args.year))
             else:
-                _run_product(scope, args.year, args.account)
+                import json
+                from src.product import ProductFailure
+
+                try:
+                    summary = _run_product(scope, args.year, args.account)
+                except ProductFailure as exc:
+                    print(json.dumps(exc.summary, ensure_ascii=True))
+                    sys.exit(1)
+                except KeyboardInterrupt:
+                    print(json.dumps({'user': scope.user, 'status': 'interrupted'}))
+                    sys.exit(130)
+                print(json.dumps(summary, ensure_ascii=True))
+                if summary['status'] == 'partial':
+                    sys.exit(2)
         except Exception as exc:
             from src.sync_state import SyncError
             code = exc.code if isinstance(exc, SyncError) else type(exc).__name__
@@ -314,10 +351,10 @@ def main():
         from src.potential_receipts import DiscoveryError, relocate_report, run_discovery
         try:
             if args.relocate_report:
-                status = relocate_report(reports_dir, args.account, args.year)
+                status = relocate_report(reports_dir, args.account, args.year, runtime=scope.runtime)
                 print(f"Potential receipts report: {status}")
             else:
-                count = run_discovery(accounts_dir, reports_dir, args.account, args.year, delta=args.delta, scoped=True)
+                count = run_discovery(accounts_dir, reports_dir, args.account, args.year, delta=args.delta, scoped=True, runtime=scope.runtime)
                 print(f"Potential receipts added: {count}")
         except Exception as exc:
             code = str(exc) if isinstance(exc, DiscoveryError) else type(exc).__name__
@@ -344,23 +381,12 @@ def main():
                     label = 'primary' if args.account == 'primary' else 'configured'
                     diagnostic.line(f'[START] Donation Receipts | account={label} | year={args.year} | mode=full')
                 stage('CONFIG')
-                from src.sync import run_sync
-                from src.sync_state import SyncError
-                from src.account_config import load_account_config
-                from datetime import datetime
-                from zoneinfo import ZoneInfo
-                config = load_account_config(accounts_dir, args.account)
-                zone = ZoneInfo(config.operating_timezone if config else 'Asia/Jerusalem')
-                start = datetime(args.year, 1, 1, tzinfo=zone)
-                end = datetime(args.year+1, 1, 1, tzinfo=zone)
-                query = f'has:attachment after:{int(start.timestamp())-1} before:{int(end.timestamp())}'
-                counts = run_sync(provider=None if args.resume_pending else GmailProvider(accounts_dir / args.account,
-                        query=query), receipts_dir=receipts_dir,
-                        reports_dir=reports_dir, accounts_dir=accounts_dir,
-                        manifest_path=manifest_path, account=args.account, year=args.year,
-                        plan=args.plan, allowed_years=args.allowed_years,
-                        root=scope.runtime, public_registry=scope.registry, user=scope.user, identity_scope=scope.identity_scope(args.account),
-                        full_report=True, reprocess=args.reprocess, resume_pending=args.resume_pending, refresh_base=args.refresh_base)
+                from src.sync import run_annual_full
+
+                counts = run_annual_full(scope, args.account, args.year, GmailProvider,
+                                        plan=args.plan, allowed_years=args.allowed_years,
+                                        reprocess=args.reprocess, resume_pending=args.resume_pending,
+                                        refresh_base=args.refresh_base)
                 canonical = 'configured canonical workbook'
                 diagnostic.done(counts, canonical)
         except Exception as exc:
@@ -383,7 +409,8 @@ def main():
                 receipts_dir=receipts_dir, reports_dir=reports_dir,
                 accounts_dir=accounts_dir, manifest_path=manifest_path,
                 account=args.account, year=args.year, root=scope.runtime,
-                public_registry=scope.registry, identity_scope=scope.identity_scope(args.account), plan=args.plan, allowed_years=args.allowed_years, baseline=not args.delta, resume_pending=args.resume_pending)
+                public_registry=scope.registry, identity_scope=scope.identity_scope(args.account), plan=args.plan, allowed_years=args.allowed_years, baseline=not args.delta, resume_pending=args.resume_pending,
+                initial_floor=args.discovery_floor, user=scope.user)
         except Exception as exc:
             code = exc.code if isinstance(exc, SyncError) else type(exc).__name__
             print(f"Sync incomplete ({code}); inspect locally and rerun.")

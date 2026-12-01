@@ -11,30 +11,56 @@ from src.receipt_metadata_extractor import ReceiptMetadata
 
 
 def test_product_preflights_every_account_before_running_full(tmp_path, monkeypatch):
-    accounts = tmp_path / 'accounts'
-    (accounts / 'primary').mkdir(parents=True)
-    (accounts / 'secondary').mkdir()
-    scope = SimpleNamespace(user='synthetic', accounts=accounts, project=tmp_path,
-                            require_account=Mock(side_effect=[None, ValueError('invalid account')]))
+    from tests.test_user_scope import register
+    from src.user_scope import UserScope
+
+    scope = register(tmp_path, 'synthetic')
+    scope.configure('secondary', 'secondary@example.test')
+    monkeypatch.setattr(UserScope, 'require_account', Mock(side_effect=[None, ValueError('invalid account')]))
     run = Mock()
-    monkeypatch.setattr('subprocess.run', run)
+    monkeypatch.setattr('src.product.run_annual_full', run)
     with pytest.raises(ValueError, match='invalid account'):
         _run_product(scope, 2026, None)
     run.assert_not_called()
 
 
 def test_product_runs_full_and_potential_then_manual_and_combined(tmp_path, monkeypatch):
-    accounts = tmp_path / 'accounts'
-    (accounts / 'primary').mkdir(parents=True)
-    scope = SimpleNamespace(user='synthetic', accounts=accounts, project=tmp_path,
-                            require_account=Mock())
-    run = Mock()
-    monkeypatch.setattr('subprocess.run', run)
-    _run_product(scope, 2026, None)
-    commands = [call.args[0] for call in run.call_args_list]
-    assert [c[c.index('--mode') + 1] for c in commands] == [
-        'full', 'potential-receipts', 'manual', 'combined']
-    assert all(c[c.index('--user') + 1] == 'synthetic' for c in commands)
+    from src import product
+    from src.private_runtime import atomic_json, operational_lock
+    from tests.test_user_scope import register
+
+    scope = register(tmp_path, 'synthetic')
+    calls, owners = [], []
+
+    def record(name, user, owner):
+        calls.append((name, user))
+        owners.append(owner)
+        with pytest.raises(OSError), operational_lock(scope.runtime):
+            pass
+
+    def full(selected, account, year, provider, *, now, lock_owner):
+        record('full', selected.user, lock_owner)
+        return {}
+
+    def potential(accounts, reports, account, year, *, runtime, lock_owner, **kwargs):
+        record('potential-receipts', reports.name, lock_owner)
+        atomic_json(runtime / f'potential-{account}-{year}.json', {'checkpoint': None, 'pending': []})
+        return 0
+
+    def manual(selected, year, *, lock_owner, **kwargs):
+        record('manual', selected.user, lock_owner)
+        return {}
+
+    def combined(selected, year, *, lock_owner):
+        record('combined', selected.user, lock_owner)
+        return {}
+
+    for name, method in [('run_annual_full', full), ('run_discovery', potential),
+                         ('run_manual', manual), ('run_combined', combined)]:
+        monkeypatch.setattr(product, name, method)
+    assert _run_product(scope, 2026, None)['status'] == 'success'
+    assert calls == [(name, 'synthetic') for name in ('full', 'potential-receipts', 'manual', 'combined')]
+    assert len(set(owners)) == 1
 
 
 def test_full_discovery_rejects_mismatched_message_after_transient_retry(monkeypatch):

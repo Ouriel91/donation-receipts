@@ -51,3 +51,5 @@
 /src/sync_workbook.py -text
 /src/user_scope.py -text
 /src/workbook_maintenance.py -text
+/scripts/Register-DonationReceiptsDelta.ps1 -text
+/src/product.py -text

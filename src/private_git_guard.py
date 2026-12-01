@@ -95,6 +95,25 @@ REVIEWED_SYNTHETIC_SOURCES.update({
     'tests/test_user_scope.py': {'51168c5f1cb14116ae4efba125b6e2aadf76d9102f7b086f65c8d8616e141370'},
 })
 
+# Phase 3D operational schema and synthetic coordination tests. Exact bytes only.
+REVIEWED_SYNTHETIC_SOURCES.update({
+    'src/combined_report.py': REVIEWED_SYNTHETIC_SOURCES.get('src/combined_report.py', set()) | {'7069add2bc6afd333cb12e8a08dc0e3d89cc82c41b7230e066db45f6927fac3f'},
+    'src/delta_sync.py': REVIEWED_SYNTHETIC_SOURCES.get('src/delta_sync.py', set()) | {'6f62240fa46cd4d0e0cdcd653e898253ab57539c8a150c381091b516ed244a80'},
+    'src/manual_receipts.py': REVIEWED_SYNTHETIC_SOURCES.get('src/manual_receipts.py', set()) | {'c2e0c23d1408d7bfb3bf884659292221609fb242b3ab00d0d7c3068aa8a0ef52'},
+    'src/private_runtime.py': REVIEWED_SYNTHETIC_SOURCES.get('src/private_runtime.py', set()) | {'13feb17a52dab2f21c4d7dea3161636303af771262211393199960c4682a58cf'},
+    'src/sync.py': REVIEWED_SYNTHETIC_SOURCES.get('src/sync.py', set()) | {'b00df6adc573d67520f3467dea66570155feee9ed1099b176a8f8a68e1ef5aa5'},
+    'src/sync_state.py': REVIEWED_SYNTHETIC_SOURCES.get('src/sync_state.py', set()) | {'06b710dd64a0d556650abca1b0c49c3376983ba6fdfaf7744ca529067deff828'},
+    'tests/test_product_coordination.py': REVIEWED_SYNTHETIC_SOURCES.get('tests/test_product_coordination.py', set()) | {'5cfebc8c2c15c2583020ec881a4c33edc9a921542840dd6ebb9e827ecbcb4dcd'},
+})
+
+
+# Phase 3 publication: exact workbook schema source and synthetic fixtures.
+REVIEWED_SYNTHETIC_SOURCES.update({
+    'src/sync_workbook.py': REVIEWED_SYNTHETIC_SOURCES.get('src/sync_workbook.py', set()) | {'780a3a0500c9bcf4220fc1ac087ef24d99db13e0682ca9dd6a92eb302bd5f5aa'},
+    'tests/test_phase3c_publication.py': REVIEWED_SYNTHETIC_SOURCES.get('tests/test_phase3c_publication.py', set()) | {'4b263df2045cfd1b9581bbf5aff377fcc52293c5cf3dfc5152d26516f0012e6f'},
+    'tests/test_product_coordination.py': REVIEWED_SYNTHETIC_SOURCES.get('tests/test_product_coordination.py', set()) | {'28355a367db128cf2ceda4b24c3c2109ac71cfa0209af4bf8f2dec8210239007'},
+})
+
 SANITIZED_TEXT = {'agent_loop/tasks/organization_cache.md': {'2eee4b737c6d8fcc6ad6bcc63466db342073468bac3e464aea3a182350baa5cd', 'a9120984e74b4fbade540d3127aaa6441f9877be7ebee3a3cdf1cbeabf79392d', 'b8d2a677655a1fc3e05ef36fa70ade8cd2c7371cd6b998ad0dfdd8f0b3ca8c6c'}, 'agent_loop/tasks/official_registry.md': {'f984b37df9462111d6f563b6cb3dae23e4d546fec181193cbe99ee558b5c9489'}, 'agent_loop/acceptance_ids.json': {'ecd82f5016ec4b60a80c4247a01bc14b325e38d30ae0419a39d03939c82d5e7b'}, 'docs/AGENT_LOOP_PRODUCT.md': {'bc165a585d87602ecd88ea7334ae2c74525e66fec89aaefe7d4aea8e8ecde132'}, 'docs/OFFLINE_ORGANIZATION_ENRICHMENT.md': {'557e532a51dc78a8b37081f94b731a75c2ebd34b45a1696f3ca7a94ea02e1545'}}
 SANITIZED_TEXT.update({'docs/PHASE4.md': {'9f7d72a739cff94cb67e0b20fb73a606b57eee9c2c444b4529ab6118abd761ed'}})
 PRIVATE_KEYS = frozenset(bytes.fromhex('6f7267616e697a6174696f6e73 7461785f65766964656e6365 617070726f76616c5f706572696f6473 64656e69616c5f706572696f6473 7265676973747279 7265636f726473 71756172616e74696e65 6f6666696369616c5f6e616d65 726567697374726174696f6e5f6e756d626572 7461785f66696c655f6e756d626572 65766964656e63655f736861323536 6163636573735f746f6b656e 726566726573685f746f6b656e 636c69656e745f736563726574 707269766174655f6b6579 646f6e6f725f6e616d65 646f6e6f725f6964'.replace(' ', '20')).decode('ascii').split())
