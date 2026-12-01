@@ -1,5 +1,7 @@
 # ProductDelta Windows acceptance and delivery
 
+> **Version-specific acceptance and delivery record.** For commands intended for a new public checkout, use [Getting started](GETTING_STARTED.md) and [Operations](OPERATIONS.md). Angle-bracket placeholders below are descriptive and must be replaced before execution. The installed Production inventory and owner acceptance mentioned here are outside this public repository.
+
 ## Interfaces and status
 
 Run these from the isolated or operator-approved project checkout with its pinned virtual environment.

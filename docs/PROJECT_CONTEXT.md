@@ -1,5 +1,7 @@
 # PROJECT CONTEXT
 
+> **Historical project brief.** This document records the early scope and proposed modes. Its single-account and planned daily-mode descriptions do not describe the current published user-scoped Product and ProductDelta implementation. For current guidance, use [Getting started](GETTING_STARTED.md), [Operations](OPERATIONS.md), and [Architecture](ARCHITECTURE.md).
+
 ## Project Name
 
 donation-receipts
@@ -38,8 +40,6 @@ Main principles:
 - GitHub Actions CI
 - Logging
 - Multi-account support
-
-### Explicitly Out of Scope
 
 ### Explicitly Out of Scope
 
