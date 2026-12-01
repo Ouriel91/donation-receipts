@@ -1,10 +1,9 @@
 # Public source checkout
 
-The Windows launcher reads the checkout's source manifest. It lists 51 source
-members, all byte-identical to the corresponding accepted runtime members. Git
-attributes preserve these bytes on checkout. The installed Production
-manifest has a separate identity and remains managed by its local source-update
-package.
+The Windows launcher validates the checkout's public source manifest. Git
+attributes preserve its 53 source members byte-for-byte. This public manifest
+identifies the Phase 3D source candidate. The installed Production manifest has
+a separate identity and remains managed by its local source-update package.
 
 Use CPython 3.14 and create a virtual environment from the checkout. On Windows,
 run these commands in PowerShell.

@@ -22,7 +22,7 @@ from src.receipt_deduplication import (Donation, _identity, _possibly_same,
                                        consolidate_receipts, receipt_amount)
 from src.receipt_summary import _extract_row, _finalize_row
 from src.section46_live import LiveSection46
-from src.sync_state import SyncError, digest, document_paths, effective_metadata, identity
+from src.sync_state import SyncError, digest, document_paths, effective_metadata, identity, provider_retryable
 from src.sync_workbook import (ID_HEADER, INDEX, LIVE_HEADERS, donation_sheets, enrich_candidates,
                                headers, load, metadata, rebind_published_locations, replace_verified,
                                signature, stamp_published_locations,
@@ -35,13 +35,11 @@ def discovery_error_reason(exc):
     """Allowlisted reason only: never provider response, IDs or exception text."""
     from googleapiclient.errors import HttpError
     from google.auth.exceptions import RefreshError
-    import socket
-    import ssl
     if isinstance(exc, HttpError):
         return 'http_' + str(exc.resp.status) if type(exc.resp.status) is int else 'http_error'
     if isinstance(exc, RefreshError):
         return 'authentication_required'
-    if isinstance(exc, (ConnectionError, TimeoutError, socket.gaierror, ssl.SSLEOFError)):
+    if provider_retryable(exc):
         return 'network_failure'
     if isinstance(exc, ValueError):
         return 'invalid_provider_or_state'
@@ -63,9 +61,9 @@ def read_state(path, account):
     if (state.get('version') != 1 or state.get('account') != account
             or not isinstance(state.get('messages'), dict) or not isinstance(state.get('documents'), dict)):
         raise SyncError('invalid_delta_state', 'Restore private delta state before retry')
-    stages = {'downloaded', 'extracted', 'validated', 'enriched', 'published', 'published_recheck', 'review', 'review_existing', 'review_not_donation', 'review_deferred_year', 'legacy_published'}
+    stages = {'downloaded', 'extracted', 'validated', 'enriched', 'published', 'published_recheck', 'review', 'review_existing', 'review_not_donation', 'review_deferred_year', 'legacy_published', 'legacy_handoff'}
     if (any(not isinstance(d, dict) or d.get('stage') not in stages for d in state['documents'].values())
-            or any(not isinstance(m, dict) or m.get('stage') not in {'discovered', 'ingested', 'legacy_processed'}
+            or any(not isinstance(m, dict) or m.get('stage') not in {'discovered', 'ingested', 'legacy_processed', 'unavailable'}
                    for m in state['messages'].values())):
         raise SyncError('invalid_delta_state', 'Invalid durable processing stage')
     if state.get('checkpoint') is not None:
@@ -75,18 +73,70 @@ def read_state(path, account):
     return state
 
 
-def discovery_window(state, now, operating_timezone):
+def record_coverage(state, start, end):
+    """Merge completed half-open epoch intervals for this attachment query."""
+    if type(start) is not int or type(end) is not int or start >= end:
+        raise SyncError('invalid_coverage', 'Invalid attachment discovery interval')
+    spans = sorted([*coverage_intervals(state), [start, end]])
+    merged = []
+    for left, right in spans:
+        if merged and left <= merged[-1][1]:
+            merged[-1][1] = max(right, merged[-1][1])
+        else:
+            merged.append([left, right])
+    state['attachment_coverage'] = merged
+
+
+def coverage_intervals(state):
+    spans = state.get('attachment_coverage', [])
+    if not isinstance(spans, list) or any(
+        not isinstance(span, list) or len(span) != 2
+        or any(type(value) is not int for value in span) or span[0] >= span[1]
+        for span in spans
+    ):
+        raise SyncError('invalid_coverage', 'Invalid attachment discovery intervals')
+    return spans
+
+
+def discovery_window(state, now, operating_timezone, initial_floor=None):
     local = now.astimezone(ZoneInfo(operating_timezone))
+    if initial_floor is None:
+        initial_floor = state.get('discovery_floor')
+    if initial_floor is not None:
+        try:
+            floor = datetime.fromisoformat(initial_floor)
+            if floor.utcoffset() is None or floor > now:
+                raise ValueError
+        except (TypeError, ValueError):
+            raise SyncError('invalid_discovery_floor', 'Use an ISO timestamp with timezone at or before run start') from None
+    else:
+        # Maintain the standalone command's historical first-use default.
+        floor = datetime(local.year, 1, 1, tzinfo=local.tzinfo)
+    cutoff = int(now.timestamp())
+    point = int(floor.timestamp())
     if state['checkpoint']:
         checkpoint = datetime.fromisoformat(state['checkpoint'])
         if checkpoint > now:
             raise SyncError('future_delta_checkpoint', 'Check system clock before retry')
-        start = checkpoint - OVERLAP
-    else:
-        start = datetime(local.year, 1, 1, tzinfo=local.tzinfo)
-    # Gmail epoch boundaries avoid Gmail's implicit Pacific timezone; include
-    # exact midnight and run-start second. Repeated edges are intentional.
-    query = f'has:attachment after:{int(start.timestamp()) - 1} before:{int(now.timestamp()) + 1}'
+        if initial_floor is None:
+            matching = [left for left, right in coverage_intervals(state)
+                        if left <= int(checkpoint.timestamp()) < right]
+            if not matching:
+                raise SyncError('discovery_floor_required',
+                                'Legacy checkpoint has no validated coverage; supply --discovery-floor')
+            floor = datetime.fromtimestamp(min(matching), timezone.utc)
+            point = int(floor.timestamp())
+    elif initial_floor is None and state.get('annual_completed') and not coverage_intervals(state):
+        raise SyncError('discovery_floor_required',
+                        'Legacy annual sync has no validated forward coverage; supply --discovery-floor')
+    for left, right in sorted(coverage_intervals(state)):
+        if right > cutoff + 1:
+            raise SyncError('future_delta_coverage', 'Check system clock before retry')
+        if left <= point < right:
+            point = min(right, cutoff)
+    start = (max(floor, datetime.fromtimestamp(point - 1, timezone.utc) - OVERLAP)
+             if point > int(floor.timestamp()) else floor)
+    query = f'has:attachment after:{int(start.timestamp()) - 1} before:{cutoff + 1}'
     return start, query
 
 
@@ -110,11 +160,18 @@ class QueuedProvider:
     def download_attachment(self, message_id, attachment_id):
         saved = (self.item or {}).get('attachments', {}).get(attachment_id)
         if saved:
-            source = safe_path(Path(self.receipts_dir)/self.account_dir.name/saved['path'])
-            if not source.is_relative_to(safe_path(Path(self.receipts_dir)/self.account_dir.name)):
+            try:
+                base = safe_path(Path(self.receipts_dir) / self.account_dir.name)
+                source = safe_path(base / saved['path'])
+            except (ValueError, OSError) as exc:
+                raise SyncError('invalid_attachment_source', 'Unsafe saved attachment') from exc
+            if not source.is_relative_to(base):
                 raise SyncError('invalid_attachment_source', 'Unsafe saved attachment')
             if source.is_file():
-                raw = source.read_bytes()
+                try:
+                    raw = source.read_bytes()
+                except OSError as exc:
+                    raise SyncError('saved_attachment_io', 'Cannot read validated saved attachment') from exc
                 if digest(raw) != saved['sha256']:
                     raise SyncError('document_changed', 'Saved attachment changed')
                 return raw
@@ -127,56 +184,79 @@ class QueuedProvider:
         self.persist()
 
 
-def ingest(state, path, provider, receipts_dir, manifest_path, config, now, *, allow_downloads=True):
-    for item in state['messages'].values():
+def ingest(state, path, provider, receipts_dir, manifest_path, config, now, *, allow_downloads=True, reusable=None):
+    from googleapiclient.errors import HttpError
+
+    stats = Counter()
+    for key, item in state['messages'].items():
         if not allow_downloads or item['stage'] != 'discovered':
             continue
-        if item['message'].get('discovery_unavailable'):
-            item['reason'] = 'message_not_found'
-            atomic_json(path, state)
-            continue  # Durable unresolved source; never silently mark handled.
-        try:
-            if item.get('reason') == 'ingestion_retry' and hasattr(type(provider), 'fetch_message'):
-                fresh = provider.fetch_message(item['message']['message_id'])
-                if fresh.get('message_id') != item['message']['message_id']:
+        if (item.get('reason') in {'ingestion_retry', 'message_not_found', 'message_unavailable',
+                                   'provider_retry', 'legacy_source_recovery', 'unreadable_pdf'}
+                or item['message'].get('discovery_unavailable')):
+            reason = 'message_not_found' if item['message'].get('discovery_unavailable') else item.get('reason')
+            if not callable(getattr(type(provider), 'fetch_message', None)):
+                if reason == 'message_not_found':
+                    item['reason'] = reason
+                    atomic_json(path, state)
+                    continue
+            else:
+                try:
+                    fresh = provider.fetch_message(key)
+                except Exception as exc:
+                    if isinstance(exc, HttpError) and exc.resp.status in {404, 410}:
+                        item['reason'] = 'message_unavailable' if exc.resp.status == 410 else 'message_not_found'
+                        if exc.resp.status == 410:
+                            item['stage'] = 'unavailable'
+                    elif provider_retryable(exc):
+                        item['reason'] = 'provider_retry'
+                    else:
+                        raise
+                    atomic_json(path, state)
+                    continue
+                if fresh.get('message_id') != key:
                     raise SyncError('message_identity_changed', 'Refreshed Gmail identity changed')
                 item['message'] = fresh
                 atomic_json(path, state)
-            # Reprocess ONLY a durable unfinished queue item. A crash after the
-            # legacy manifest update must not strand its saved PDF unpublished.
-            result = run_gmail(QueuedProvider(provider, item['message'], item, receipts_dir, lambda: atomic_json(path, state)), receipts_dir,
-                               manifest_path, False, reprocess=True, resumable=True, pdf_only=True)[0]
-            for value in result.get('planned_paths', []):
+        # Persist provenance before the runner can write the manifest. A crash
+        # before queue acknowledgement must resume ordinary Delta ingestion.
+        if not item.get('ingest_started'):
+            item['ingest_started'] = True
+            atomic_json(path, state)
+        result = run_gmail(QueuedProvider(provider, item['message'], item, receipts_dir, lambda: atomic_json(path, state)), receipts_dir,
+                           manifest_path, False, reprocess=True, resumable=True, pdf_only=True, retain_unreadable=reusable is not None)[0]
+        for value in result.get('planned_paths', []):
+            source = safe_path(value)
+            key = digest(source.read_bytes())
+            entry = state['documents'].setdefault(key, {
+                'paths': [], 'logical_id': None, 'stage': 'downloaded'})
+            if item.get('legacy_recovery') and entry['stage'] == 'downloaded':
+                entry['legacy_recovery'] = True
+            relative = source.relative_to(safe_path(Path(receipts_dir) / state['account'])).as_posix()
+            if relative not in entry['paths']:
+                entry['paths'].append(relative)
+            item.setdefault('documents', [])
+            if key not in item['documents']:
+                item['documents'].append(key)
+        for key in item.get('documents', []):
+            entry = state['documents'][key]
+            if entry['stage'] != 'downloaded':
+                continue
+            for value in item.get('known_saved_sources', []):
                 source = safe_path(value)
-                key = digest(source.read_bytes())
-                entry = state['documents'].setdefault(key, {
-                    'paths': [], 'logical_id': None, 'stage': 'downloaded'})
-                relative = source.relative_to(safe_path(Path(receipts_dir) / state['account'])).as_posix()
-                if relative not in entry['paths']:
-                    entry['paths'].append(relative)
-                item.setdefault('documents', [])
-                if key not in item['documents']:
-                    item['documents'].append(key)
-            for key in item.get('documents', []):
-                entry = state['documents'][key]
-                if entry['stage'] != 'downloaded':
-                    continue
-                for value in item.get('known_saved_sources', []):
-                    source = safe_path(value)
-                    if source.is_relative_to(safe_path(Path(receipts_dir)/state['account'])) and source.is_file() and digest(source.read_bytes()) == key:
-                        entry.update(stage='legacy_published', legacy_source_evidence={'source_sha256':key})
-                        break
-            item['ingestion_result'] = result['status']
-            if result.get('retry_required'):
-                item['reason'] = 'ingestion_retry'
-            if not result.get('retry_required'):
-                item.pop('reason', None)
-                item['stage'] = 'ingested'  # Does NOT mean published.
-            atomic_json(path, state)
-        except Exception:
-            # Never persist exception text, subject, donor content in logs.
-            item['reason'] = 'ingestion_retry'
-            atomic_json(path, state)
+                if source.is_relative_to(safe_path(Path(receipts_dir)/state['account'])) and source.is_file() and digest(source.read_bytes()) == key:
+                    entry.update(stage='legacy_published', legacy_source_evidence={'source_sha256':key})
+                    break
+        item['ingestion_result'] = result['status']
+        if result.get('retry_required'):
+            item['reason'] = 'ingestion_retry' if reusable is None else ('provider_retry' if result.get('provider_retries') else
+                              'unreadable_pdf' if result.get('unreadable_pdfs') else 'ingestion_retry')
+        if not result.get('retry_required'):
+            item.pop('reason', None)
+            item['stage'] = 'ingested'  # Does NOT mean published.
+            if item.get('legacy_recovery') and item.get('documents'):
+                item['reason'] = 'legacy_publication_handoff'
+        atomic_json(path, state)
     from src.manifest import load_attachment_origins
     origins = load_attachment_origins(manifest_path, state['account'])
     for sha, entry in state['documents'].items():
@@ -197,10 +277,23 @@ def ingest(state, path, provider, receipts_dir, manifest_path, config, now, *, a
         key = digest(source.read_bytes())
         if state['documents'].get(key) is not entry:
             raise SyncError('document_changed', 'Queued original PDF changed')
-        meta = _extract_row(source, state['account'], config, now.year)
-        entry.update(metadata=asdict(meta), stage='extracted', table_amount_revision=1)
+        cached = (reusable or {}).get('documents', {}).get(key)
+        if (cached and cached.get('table_amount_revision') == 1
+                and cached.get('tax_layout_revision') == 1
+                and source in document_paths(receipts_dir, state['account'], reusable, [key])):
+            extracted = cached['metadata']
+            stats['extractions_reused'] += 1
+        else:
+            stats['extractions_performed'] += 1
+            extracted = asdict(_extract_row(source, state['account'], config, now.year))
+        entry.update(metadata=extracted, stage='legacy_handoff' if entry.get('legacy_recovery') else 'extracted')
+        if reusable is None or 'לא ניתן לקרוא את הקובץ' not in extracted.get('notes', ''):
+            entry['table_amount_revision'] = 1
+            if reusable is not None:
+                entry['tax_layout_revision'] = 1
         entry.pop('reason', None)
         atomic_json(path, state)
+    return stats
 
 
 def managed_rows(wb):
@@ -273,13 +366,13 @@ def candidate_identity_uncertain(wb, managed, candidate):
     return False
 
 
-def publish_pending(state, state_path, receipts_dir, reports_dir, root, config, allowed, now, baseline_year=None, public_registry=None, identity_scope=None):
+def publish_pending(state, state_path, receipts_dir, reports_dir, root, config, allowed, now, baseline_year=None, public_registry=None, identity_scope=None, report_stamps=None):
     counts = Counter(published=0, reports_updated=0, review=0, api_requests=0)
     from src.sync_state import stage_saved_table_amounts, stage_saved_tax_layout
     stage_saved_table_amounts(state, receipts_dir, state['account'], config, allowed)
     stage_saved_tax_layout(state, receipts_dir, state['account'], config, allowed)
     records = [(Path(key), effective_metadata(entry)) for key, entry in sorted(state['documents'].items())
-               if 'metadata' in entry and entry['stage'] not in {'review_existing','review_not_donation'}
+               if 'metadata' in entry and entry['stage'] not in {'review_existing','review_not_donation','legacy_handoff'}
                and not (entry['stage']=='review_deferred_year' and parsed_date(effective_metadata(entry),now)
                         and parsed_date(effective_metadata(entry),now).year not in allowed)]
     distinct=[(path,meta) for path,meta in records if state['documents'][str(path)].get('review_decision',{}).get('action')=='distinct']
@@ -509,7 +602,9 @@ def publish_pending(state, state_path, receipts_dir, reports_dir, root, config, 
             if summary_name(year) in wb:
                 stamp_published_locations(wb, entries, book['rows'])
                 write_summary(wb, year, book['rows'])
-            if signature(wb) != book['original']:
+            content = signature(wb)
+            changed = content != book['original']
+            if changed:
                 if (repaired or tax_repaired or baseline_year is not None or state.get('annual_completed')
                         or INDEX in wb and wb[INDEX]['D1'].value == 'Full report layout v1'):
                     replace_verified(book['path'], book['before'], wb,
@@ -517,6 +612,14 @@ def publish_pending(state, state_path, receipts_dir, reports_dir, root, config, 
                 else:
                     replace_verified(book['path'], book['before'], wb)
                 counts['reports_updated'] += 1
+            if report_stamps is not None and book['path'].is_file():
+                from src.sync_workbook import interactive_signature
+                name = book['path'].relative_to(safe_path(reports_dir)).as_posix()
+                report_stamps[name] = {
+                    'workbook_sha256': digest(book['path'].read_bytes()),
+                    'content_digest': digest(repr((content, interactive_signature(wb))).encode()),
+                    'digest_version': 1, 'changed': changed,
+                }
             # Workbook ledger was committed atomically FIRST. A crash before
             # this acknowledgement recovers by matched document hashes above.
             counts['published'] += len(book['additions'])
@@ -538,8 +641,337 @@ def publish_pending(state, state_path, receipts_dir, reports_dir, root, config, 
             book['wb'].close()
 
 
+def legacy_publication_proven(entry, root, receipts_dir, reports_dir, account):
+    from src.annual_baseline import stored_source
+    from src.sync_state import donation_date
+    from src.user_scope import annual_report
+
+    saved = entry.get('saved_files', [])
+    catalog_path = safe_path(root / f'sync-{account}.json')
+    if not saved or not catalog_path.is_file():
+        return False
+    catalog = json.loads(catalog_path.read_bytes())
+    if catalog.get('version') != 1 or not isinstance(catalog.get('documents'), dict):
+        raise SyncError('invalid_catalog', 'Cannot verify legacy publication')
+    for value in saved:
+        source = safe_path(stored_source(value, Path.cwd()))
+        base = safe_path(Path(receipts_dir) / account)
+        if not source or not source.is_relative_to(base) or not source.is_file():
+            return False
+        sha = digest(source.read_bytes())
+        item = catalog['documents'].get(sha)
+        if not item or source not in document_paths(receipts_dir, account, catalog, [sha]):
+            return False
+        date = donation_date(effective_metadata(item))
+        if date is None:
+            return False
+        output = annual_report(reports_dir, account, date.year)
+        if not output.is_file():
+            return False
+        wb = load(output)
+        try:
+            entries, rows = managed_rows(wb)
+            if not any(sha in entries[key]['documents'] for key in rows if key in entries):
+                return False
+        finally:
+            wb.close()
+    return True
+
+
+def recover_legacy_message(key, item, manifest, state, root, receipts_dir, reports_dir, provider):
+    """Resolve proven publications or stage validated sources for Phase 3C."""
+    from src.annual_baseline import stored_source
+
+    account = state['account']
+    if legacy_publication_proven(manifest, root, receipts_dir, reports_dir, account):
+        return {'stage': 'legacy_processed', 'publication_proof': 'validated'}
+    saved = manifest.get('saved_files')
+    if saved == []:
+        # The resumable runner writes this only after completing inspection
+        # with no supported saved attachment and no download failures.
+        return {'stage': 'legacy_processed', 'ingestion_result': 'no_saved_attachments'}
+
+    catalog_path = safe_path(root / f'sync-{account}.json')
+    catalog = json.loads(catalog_path.read_bytes()) if catalog_path.is_file() else {'documents': {}}
+    base = safe_path(Path(receipts_dir) / account)
+    documents = set(item.get('documents', ()))
+    missing = not saved
+    for value in saved or ():
+        source = safe_path(stored_source(value, Path.cwd()))
+        if not source or not source.is_relative_to(base) or not source.is_file():
+            missing = True
+            continue
+        sha = digest(source.read_bytes())
+        relative = source.relative_to(base).as_posix()
+        cached = catalog['documents'].get(sha)
+        for prior_sha, prior in catalog['documents'].items():
+            if relative in prior.get('paths', ()) and prior_sha != sha:
+                raise SyncError('document_changed', 'Legacy catalog source bytes changed')
+        entry = state['documents'].get(sha)
+        if entry is None:
+            if cached and source in document_paths(receipts_dir, account, catalog, [sha]):
+                entry = {**cached, 'paths': [relative], 'stage': 'legacy_handoff'}
+            else:
+                entry = {'paths': [relative], 'logical_id': None, 'stage': 'downloaded', 'legacy_recovery': True}
+            state['documents'][sha] = entry
+        elif relative not in entry['paths']:
+            entry['paths'].append(relative)
+        documents.add(sha)
+    if missing and callable(getattr(type(provider), 'fetch_message', None)):
+        return {**item, 'stage': 'discovered', 'reason': 'legacy_source_recovery',
+                'message': item.get('message', {'message_id': key}),
+                'documents': sorted(documents), 'legacy_recovery': True}
+    if documents:
+        return {**item, 'stage': 'ingested', 'reason': 'legacy_publication_handoff',
+                'documents': sorted(documents), 'missing_legacy_sources': missing}
+    return {**item, 'stage': 'legacy_processed', 'reason': 'publication_unproven'}
+
+
+def record_full_discovery(root, account, start, end, messages):
+    """Called by Full under the existing operational lock."""
+    path = safe_path(root / f'delta-{account}.json')
+    state = read_state(path, account)
+    for message in messages:
+        key = message.get('message_id')
+        if not isinstance(key, str) or not key or key == 'unknown':
+            raise SyncError('invalid_message_identity', 'Full discovery has no stable Gmail identity')
+        if state['messages'].get(key, {}).get('stage') in (None, 'legacy_processed'):
+            state['messages'][key] = {'stage': 'discovered', 'message': message, 'documents': []}
+    if start is not None and end is not None:
+        record_coverage(state, start, end)
+    atomic_json(path, state)
+
+
+def plan_reconciliation(root, reports_dir, account, queue):
+    from src.sync_state import read_run_state
+
+    catalogs = []
+    documents = list(queue['documents'].values())
+    for filename in (f'sync-{account}.json', 'sync-manual.json', 'manual-intake.json'):
+        path = safe_path(root / filename)
+        if path.is_file():
+            catalog = json.loads(path.read_bytes())
+            catalogs.append(catalog)
+            documents.extend(catalog.get('documents', {}).values())
+    approvals = {
+        (f'{sha}:{field}', digest(json.dumps(proof, sort_keys=True).encode()))
+        for catalog in [queue, *catalogs] for sha, item in catalog.get('documents', {}).items()
+        for field, proof in item.get('verified_identifier_updates', {}).items()
+    }
+    checks = {
+        'pending': sum(item.get('stage') in {'review', 'review_deferred_year', 'downloaded', 'legacy_handoff'}
+                       for item in documents),
+        'approved_corrections': bool(approvals),
+        'recorded_decisions': any(catalog.get('historical_section46') or catalog.get('reviewed_oc_pairs')
+                                  or catalog.get('manual_exclusion_history') for catalog in catalogs),
+        'section46_recheck_candidates': sum(item.get('stage') == 'published_recheck' for item in documents),
+        'standalone_changes': [],
+        'untracked_sources': [],
+        'combined_candidates': [],
+        'untracked_combined': [],
+    }
+    if reports_dir is not None:
+        from src.user_scope import annual_report
+        operation = read_run_state(root)
+        reports = operation['reports']
+        checks['interrupted_runs'] = sorted({run.get('workflow', '') for run in operation['runs'].values()
+                                             if run.get('outcome') == 'running'})
+        years = set()
+        sources = defaultdict(dict)
+        applied = set()
+        for source in (account, 'manual'):
+            base = safe_path(Path(reports_dir) / source)
+            if not base.is_dir():
+                continue
+            for folder in sorted(base.iterdir()):
+                if not folder.name.isascii() or not folder.name.isdecimal() or len(folder.name) != 4:
+                    continue
+                year = int(folder.name)
+                path = annual_report(reports_dir, source, year)
+                if path.is_file():
+                    years.add(year)
+                    name = path.relative_to(safe_path(reports_dir)).as_posix()
+                    observed = digest(path.read_bytes())
+                    sources[year][name] = observed
+                    prior = reports.get(name, {})
+                    if not prior.get('workbook_sha256'):
+                        checks['untracked_sources'].append((source, year))
+                    elif prior['workbook_sha256'] != observed:
+                        checks['standalone_changes'].append((source, year))
+                    if approvals:
+                        from zipfile import is_zipfile
+                        if is_zipfile(path):
+                            wb = load(path)
+                            try:
+                                entries, _ = managed_rows(wb)
+                                for entry in entries.values():
+                                    applied.update(entry.get('identifier_approvals', {}).items())
+                            finally:
+                                wb.close()
+        checks['approved_corrections'] = bool(approvals - applied)
+        changed = {year for _, year in checks['standalone_changes']}
+        for name in reports:
+            parts = name.split('/')
+            if len(parts) == 3 and parts[0] in (account, 'manual', 'combined') and parts[1].isascii() and parts[1].isdecimal():
+                year = int(parts[1])
+                if 1900 <= year <= 9998 and annual_report(reports_dir, parts[0], year).name == parts[2]:
+                    years.add(year)
+        for year in sorted(years):
+            path = annual_report(reports_dir, 'combined', year)
+            prior = reports.get(path.relative_to(safe_path(reports_dir)).as_posix(), {})
+            consumed = prior.get('consumed_sources', {})
+            owned = {name: version.get('workbook_sha256') for name, version in consumed.items()
+                     if name.split('/')[0] in (account, 'manual') and version.get('workbook_sha256')}
+            if not path.is_file() or year in changed:
+                checks['combined_candidates'].append(year)
+            elif not consumed:
+                checks['untracked_combined'].append(year)
+            elif owned != sources[year] or prior.get('workbook_sha256') != digest(path.read_bytes()):
+                checks['combined_candidates'].append(year)
+    return checks
+
+
+def plan_delta(state_path, account, now, zone, allowed, *, year=None, reports_dir=None,
+               baseline_output=None, resume_pending=False, initial_floor=None):
+    """Inspect bounded discovery and local queues without writes or network."""
+    baseline = baseline_output is not None
+    state = read_state(state_path, account)
+    if not baseline and state.get('annual_pending_boundary'):
+        raise SyncError('annual_baseline_incomplete', 'Resume annual baseline before delta')
+    start, query = (None, None) if baseline else discovery_window(state, now, zone, initial_floor)
+    details = {}
+    if baseline:
+        from src.annual_baseline import check_layout, FINAL_HEADERS
+        if not baseline_output.is_file():
+            raise SyncError('baseline_workbook_missing', 'Existing annual workbook required')
+        wb = load(baseline_output)
+        try:
+            check_layout(wb)
+            managed_rows(wb)
+            details = {'baseline_rows': len(all_rows(wb)), 'final_columns': FINAL_HEADERS}
+        finally:
+            wb.close()
+        start = datetime(year, 1, 1, tzinfo=ZoneInfo(zone))
+        query = f'has:attachment after:{int(start.timestamp())-1} before:{int(now.timestamp())+1}'
+    active = state.get('discovery')
+    if active and not resume_pending:
+        if active.get('workflow') != ('annual_baseline' if baseline else 'delta') or active.get('year') != year:
+            raise SyncError('discovery_mode_mismatch', 'Resume the same interrupted sync mode/year')
+        query = active['query']
+        start = datetime.fromisoformat(active['start'])
+    boundary=None
+    if resume_pending:
+        if active:
+            raise SyncError('gmail_discovery_incomplete', 'Resume original sync before queue-only recovery')
+        boundary=state.get('annual_pending_boundary') or state.get('checkpoint')
+        if boundary is None:
+            raise SyncError('missing_discovery_boundary','No persisted completed discovery to resume')
+        stamp=datetime.fromisoformat(boundary)
+        if stamp.utcoffset() is None or stamp>now:
+            raise SyncError('invalid_discovery_boundary','Invalid persisted discovery boundary')
+        query=None  # No Gmail query is executed in queue-only recovery.
+    reconciliation = plan_reconciliation(state_path.parent, reports_dir, account, state)
+    reconciliation['legacy_publication_pending'] = sum(
+        item.get('reason') in {'publication_unproven', 'legacy_publication_handoff'} for item in state['messages'].values())
+    return state, {'reconciliation': reconciliation, 'plan_only': True, 'initial_discovery': state['checkpoint'] is None and not resume_pending,
+                   'checkpoint': state['checkpoint'], 'search_start': start.isoformat(),
+                   'query': query, 'operating_timezone': zone, 'overlap_hours': 48,
+                   'authorized_years': sorted(allowed),
+                   'pending_messages': sum(m['stage'] == 'discovered' for m in state['messages'].values()),
+                   'document_stages': dict(Counter(d['stage'] for d in state['documents'].values())),
+                   'discovery_progress': discovery_counts(state),
+                   'api_requests': 0, 'workflow': 'annual_baseline' if baseline else 'delta',
+                   'resume_pending':resume_pending,'gmail_discovery_planned':not resume_pending,'reused_discovery_boundary':boundary,
+                   'review_reason_counts':dict(Counter(d.get('reason') if d.get('reason') in {'historical_duplicate_candidate','candidate_duplicate_review','invalid_donation_date','unauthorized_tax_year','invalid_donation_amount','document_source_unavailable'} else 'review_required' for d in state['documents'].values() if d['stage']=='review')),
+                   **details}
+
+
+def _publication_catalog(root, account):
+    path = safe_path(root / f'sync-{account}.json')
+    catalog = json.loads(path.read_bytes()) if path.is_file() else {'version': 1, 'documents': {}}
+    if catalog.get('version') != 1 or not isinstance(catalog.get('documents'), dict):
+        raise SyncError('invalid_catalog', 'Invalid publication catalog')
+    return path, catalog
+
+
+def _publish_scoped_delta(state, state_path, receipts_dir, reports_dir, accounts_dir, root,
+                          account, year, allowed_years, public_registry, user, identity_scope,
+                          report_stamps, prepared):
+    from src.sync import publish
+
+    catalog_path, catalog = prepared
+    for sha, item in state['documents'].items():
+        saved = catalog['documents'].get(sha)
+        if saved is None:
+            if 'metadata' not in item or item['stage'] in {'review_existing', 'review_not_donation'}:
+                continue
+            saved = catalog['documents'][sha] = {
+                'metadata': dict(item['metadata']), 'logical_id': item.get('logical_id'), 'paths': [],
+            }
+        saved['paths'] = sorted(set(saved['paths']) | set(item['paths']))
+        if item.get('attachment_origins'):
+            saved['attachment_origins'] = sorted(set(saved.get('attachment_origins', ())) |
+                                                 set(item['attachment_origins']))
+        for field in ('table_amount_revision', 'tax_layout_revision'):
+            if field not in saved and field in item:
+                saved[field] = item[field]
+        incoming = item.get('review_decision', {})
+        prior = saved.get('review_decision', {})
+        old_date, new_date = prior.get('reviewed_at'), incoming.get('reviewed_at')
+        newer = bool(old_date and new_date and datetime.fromisoformat(new_date) > datetime.fromisoformat(old_date))
+        if incoming and (not prior or newer):
+            saved['review_decision'] = incoming
+            saved['review_history'] = saved.get('review_history', []) + [
+                record for record in item.get('review_history', []) if record not in saved.get('review_history', [])]
+        for field in ('donation_date_override', 'donation_amount_override'):
+            if field in item and (field not in saved or newer):
+                saved[field] = item[field]
+    atomic_json(catalog_path, catalog)
+    counts = publish(receipts_dir, reports_dir, accounts_dir, account, year, root,
+                     allowed_years=allowed_years, public_registry=public_registry, user=user,
+                     identity_scope=identity_scope, prepared_catalog=prepared,
+                     report_stamps=report_stamps, incremental=True)
+    # Workbook proof, never the catalog assignment, acknowledges publication.
+    proven = {}
+    from src.user_scope import annual_report
+    from src.annual_excel_summary import _column as displayed_column
+    for folder in (Path(reports_dir) / account).glob('*'):
+        if (not folder.name.isascii() or not folder.name.isdecimal()
+                or len(folder.name) != 4 or not 1900 <= int(folder.name) <= 9998):
+            continue
+        path = annual_report(reports_dir, account, int(folder.name))
+        if path.is_file():
+            wb = load(path)
+            try:
+                entries, rows = managed_rows(wb)
+                for key, (sheet, row) in rows.items():
+                    column = displayed_column(sheet, 'section46_status')
+                    status = sheet.cell(row, column).value if column else None
+                    for sha in entries[key]['documents']:
+                        proven[sha] = status
+            finally:
+                wb.close()
+    for sha, item in state['documents'].items():
+        saved = catalog['documents'].get(sha, {})
+        if sha in proven and document_paths(receipts_dir, account, catalog, [sha]):
+            status = proven[sha]
+            item.update(stage='published' if status in {'מאושר', 'אין אישור מוכח לתאריך'}
+                        else 'published_recheck', logical_id=saved.get('logical_id'),
+                        section46_status=status)
+            item.pop('reason', None)
+        elif saved.get('publication_pending'):
+            reason = saved['publication_pending']
+            item.update(stage='review_deferred_year' if reason == 'deferred_tax_year' else 'review', reason=reason)
+    for item in state['messages'].values():
+        if (item.get('reason') == 'legacy_publication_handoff' and not item.get('missing_legacy_sources')
+                and item.get('documents') and all(sha in proven for sha in item['documents'])):
+            item.pop('reason', None)
+    atomic_json(state_path, state)
+    return counts
+
+
 def run_delta(*, provider, receipts_dir, reports_dir, accounts_dir, manifest_path,
-              account, year=None, root=None, plan=False, allowed_years=None, now=None, baseline=False, resume_pending=False, public_registry=None, identity_scope=None):
+              account, year=None, root=None, plan=False, allowed_years=None, now=None, baseline=False, resume_pending=False, public_registry=None, identity_scope=None, initial_floor=None, user=None, lock_owner=None):
     now = now or datetime.now(timezone.utc)
     if now.utcoffset() is None or not re.fullmatch(r'[A-Za-z0-9_-]+', account):
         raise ValueError('Invalid account or clock')
@@ -561,58 +993,28 @@ def run_delta(*, provider, receipts_dir, reports_dir, accounts_dir, manifest_pat
     baseline_output = safe_path(Path(reports_dir)/account/str(year)/f'donation_summary_{year}.xlsx') if baseline else None
 
     def inspect():
-        state = read_state(state_path, account)
-        if not baseline and state.get('annual_pending_boundary'):
-            raise SyncError('annual_baseline_incomplete', 'Resume annual baseline before delta')
-        start, query = discovery_window(state, now, zone)
-        details = {}
-        if baseline:
-            from src.annual_baseline import check_layout, FINAL_HEADERS
-            if not baseline_output.is_file():
-                raise SyncError('baseline_workbook_missing', 'Existing annual workbook required')
-            wb = load(baseline_output)
-            try:
-                check_layout(wb)
-                managed_rows(wb)
-                details = {'baseline_rows': len(all_rows(wb)), 'final_columns': FINAL_HEADERS}
-            finally:
-                wb.close()
-            start = datetime(year, 1, 1, tzinfo=ZoneInfo(zone))
-            query = f'has:attachment after:{int(start.timestamp())-1} before:{int(now.timestamp())+1}'
-        active = state.get('discovery')
-        if active and not resume_pending:
-            if active.get('workflow') != ('annual_baseline' if baseline else 'delta') or active.get('year') != year:
-                raise SyncError('discovery_mode_mismatch', 'Resume the same interrupted sync mode/year')
-            query = active['query']
-            start = datetime.fromisoformat(active['start'])
-        boundary=None
-        if resume_pending:
-            if active:
-                raise SyncError('gmail_discovery_incomplete', 'Resume original sync before queue-only recovery')
-            boundary=state.get('annual_pending_boundary') or state.get('checkpoint')
-            if boundary is None:
-                raise SyncError('missing_discovery_boundary','No persisted completed discovery to resume')
-            stamp=datetime.fromisoformat(boundary)
-            if stamp.utcoffset() is None or stamp>now:
-                raise SyncError('invalid_discovery_boundary','Invalid persisted discovery boundary')
-            query=None  # No Gmail query is executed in queue-only recovery.
-        return state, {'plan_only': True, 'initial_discovery': state['checkpoint'] is None and not resume_pending,
-                       'checkpoint': state['checkpoint'], 'search_start': start.isoformat(),
-                       'query': query, 'operating_timezone': zone, 'overlap_hours': 48,
-                       'authorized_years': sorted(allowed),
-                       'pending_messages': sum(m['stage'] == 'discovered' for m in state['messages'].values()),
-                       'document_stages': dict(Counter(d['stage'] for d in state['documents'].values())),
-                       'discovery_progress': discovery_counts(state),
-                       'api_requests': 0, 'workflow': 'annual_baseline' if baseline else 'delta',
-                       'resume_pending':resume_pending,'gmail_discovery_planned':not resume_pending,'reused_discovery_boundary':boundary,
-                       'review_reason_counts':dict(Counter(d.get('reason') if d.get('reason') in {'historical_duplicate_candidate','candidate_duplicate_review','invalid_donation_date','unauthorized_tax_year','invalid_donation_amount','document_source_unavailable'} else 'review_required' for d in state['documents'].values() if d['stage']=='review')),
-                       **details}
+        return plan_delta(state_path, account, now, zone, allowed, year=year,
+                          baseline_output=baseline_output, resume_pending=resume_pending, reports_dir=reports_dir,
+                          initial_floor=initial_floor)
+
     if plan:
-        return inspect()[1]  # NO lock/file creation, extraction, Gmail or API.
+        info = inspect()[1]  # NO lock/file creation, extraction, Gmail or API.
+        if user is not None and not baseline and allowed_years is None:
+            info['authorized_years'] = None
+            info['year_policy'] = 'verified_donation_date'
+        return info
     if not safe_path(public_registry or root / 'organizations.json').is_file():
         raise SyncError('missing_registry', 'Existing operational registry required')
-    with operational_lock(root), redirect_stdout(io.StringIO()):
+    from src.sync_state import track_run
+    from contextlib import ExitStack
+
+    with operational_lock(root, owner=lock_owner), redirect_stdout(io.StringIO()), ExitStack() as stack:
         state, info = inspect()
+        prior_documents = set(state['documents'])
+        prior_messages = set(state['messages'])
+        stages, report_stamps = stack.enter_context(track_run(
+            root, 'annual_sync' if baseline else 'primary_delta', [account, year],
+            coverage=[state_path.name]))
         if not resume_pending:provider._query = info['query']
         discovery_boundary = now.isoformat()
         if resume_pending:
@@ -627,6 +1029,8 @@ def run_delta(*, provider, receipts_dir, reports_dir, accounts_dir, manifest_pat
             try:
                 messages = provider.fetch_emails_resumable(progress, lambda: atomic_json(state_path, state))
             except Exception as exc:
+                if not provider_retryable(exc):
+                    raise
                 counts = discovery_counts(state)
                 raise SyncError('gmail_discovery_interrupted',
                     'Gmail discovery stopped; pending state retained; rerun same command after resolving reason='
@@ -672,37 +1076,93 @@ def run_delta(*, provider, receipts_dir, reports_dir, accounts_dir, manifest_pat
                 if not linked:
                     state['messages'][key] = {'stage': 'discovered', 'message': message, 'documents': [],
                         'known_saved_sources':[stored_source(v,Path.cwd()) for v in saved if stored_source(v,Path.cwd()) in known_sources]}
+            if not baseline and (key not in state['messages'] or state['messages'][key]['stage'] in {'legacy_processed', 'unavailable'}):
+                state['messages'][key] = {**state['messages'].get(key, {}),
+                                          'stage': 'discovered', 'message': message,
+                                          'documents': state['messages'].get(key, {}).get('documents', [])}
             if key in state['messages'] and state['messages'][key]['stage'] == 'discovered':
                 state['messages'][key]['message'] = message
             if key not in state['messages']:
                 # Existing ingestion record is not proof of financial publication.
                 # Preserve baseline; do not re-extract/re-import its original PDFs.
-                state['messages'][key] = ({'stage': 'legacy_processed'} if key in processed else
+                state['messages'][key] = ({'stage': 'legacy_processed'} if baseline and key in processed else
                                           {'stage': 'discovered', 'message': message, 'documents': []})
+        if not baseline and not resume_pending:
+            for key, manifest in processed_entries.items():
+                item = state['messages'].get(key, {})
+                if (not item or item.get('reason') == 'publication_unproven'
+                        or item['stage'] == 'legacy_processed' and not (
+                            item.get('publication_proof') or item.get('ingestion_result'))
+                        or item['stage'] == 'discovered' and not (
+                            item.get('legacy_recovery') or item.get('ingest_started') or item.get('attachments'))):
+                    state['messages'][key] = recover_legacy_message(
+                        key, item, manifest, state, root, receipts_dir, reports_dir, provider)
         if baseline:
             state['annual_pending_boundary'] = info['reused_discovery_boundary'] if resume_pending else discovery_boundary
         else:
             state['checkpoint'] = discovery_boundary
+        if not resume_pending:
+            left = int(datetime.fromisoformat(info['search_start']).timestamp())
+            right = int(datetime.fromisoformat(discovery_boundary).timestamp()) + 1
+            if not baseline:
+                state.setdefault('discovery_floor', initial_floor or info['search_start'])
+                record_coverage(state, left, right)
         state.pop('discovery', None)
         # The queue and watermark are ONE atomic commit. Publication may fail;
         # all undispatched message descriptors survive outside the overlap.
         atomic_json(state_path, state)
-        ingest(state, state_path, provider, receipts_dir, manifest_path, config, now, allow_downloads=not resume_pending)
-        result = publish_pending(state, state_path, receipts_dir, reports_dir, root, config, allowed, now, baseline_year=year if baseline else None, public_registry=public_registry, identity_scope=identity_scope)
-        result['unavailable_messages'] = sum(m.get('reason') == 'message_not_found' for m in state['messages'].values())
+        shared_publication = user is not None and not baseline
+        prepared = _publication_catalog(root, account) if shared_publication else None
+        extraction_stats = ingest(state, state_path, provider, receipts_dir, manifest_path, config, now,
+               allow_downloads=not resume_pending, reusable=prepared[1] if prepared else None)
+        if shared_publication:
+            result = _publish_scoped_delta(state, state_path, receipts_dir, reports_dir, accounts_dir,
+                                           root, account, year or current, allowed_years, public_registry,
+                                           user, identity_scope, report_stamps, prepared)
+        else:
+            result = publish_pending(state, state_path, receipts_dir, reports_dir, root, config, allowed, now, baseline_year=year if baseline else None, public_registry=public_registry, identity_scope=identity_scope,
+                                 report_stamps=report_stamps)
+        if shared_publication:
+            result.update(messages_discovered=len(messages),
+                          repeated_messages=sum(message.get('message_id') in prior_messages for message in messages),
+                          documents_retained=len(prior_documents),
+                          documents_discovered=len(state['documents'].keys() - prior_documents),
+                          discovery_start=info['search_start'], discovery_cutoff=discovery_boundary,
+                          checkpoint=state['checkpoint'], retryable_messages=sum(
+                              item.get('reason') == 'provider_retry' for item in state['messages'].values()),
+                          **(extraction_stats or {}))
+            allowed_reasons = {'provider_retry', 'message_not_found', 'message_unavailable',
+                               'unreadable_pdf', 'ingestion_retry', 'publication_unproven',
+                               'legacy_publication_handoff', 'unverified_donation_date',
+                               'invalid_donation_amount', 'deferred_tax_year', 'document_source_unavailable'}
+            result['pending_reasons'] = dict(Counter(
+                item['reason'] if item['reason'] in allowed_reasons else 'review_required'
+                for item in (*state['messages'].values(), *state['documents'].values()) if item.get('reason')))
+        result['unavailable_messages'] = sum(m.get('reason') in {'message_not_found', 'message_unavailable'} for m in state['messages'].values())
         result['pending_messages'] = sum(m['stage'] == 'discovered' for m in state['messages'].values())
         result['pending_review'] = sum(d['stage'] == 'review' for d in state['documents'].values())
         result['deferred_year_candidates'] = sum(d['stage']=='review_deferred_year' for d in state['documents'].values())
         result['explicit_existing_decisions'] = sum(d['stage']=='review_existing' for d in state['documents'].values())
         result['pending_recheck'] = sum(d['stage'] == 'published_recheck' for d in state['documents'].values())
-        result['candidate_reconciliation_complete']=not (result['pending_messages'] or result['pending_review'] or result['deferred_year_candidates'])
+        result['legacy_publication_pending'] = sum(
+            item.get('reason') in {'publication_unproven', 'legacy_publication_handoff'}
+            or any(state['documents'].get(key, {}).get('stage') == 'legacy_handoff'
+                   for key in item.get('documents', ()))
+            for item in state['messages'].values())
+        stages['pending'] = sum(result[key] for key in ('pending_messages', 'pending_review',
+                                'deferred_year_candidates', 'legacy_publication_pending'))
+        if shared_publication:
+            stages['pending'] += sum(result.get(key, 0) for key in ('pending_date', 'pending_document', 'pending_year'))
+        stages['discovery'] = 'durable'
+        stages['publication'] = 'changed' if result['reports_updated'] else 'unchanged'
+        result['candidate_reconciliation_complete'] = not stages['pending']
         # Manual review is durable work, not a reason to withhold the enriched
         # authoritative baseline or to fail every later successful delta.
-        if not baseline and (result['pending_messages'] or (result['pending_review'] and not state.get('annual_completed'))):
+        if not baseline and not shared_publication and (result['pending_messages'] or (result['pending_review'] and not state.get('annual_completed'))):
             raise SyncError('delta_pending_review_or_retry', 'Pending work retained; inspect private state before retry')
         if baseline:
-            state['checkpoint'] = state.pop('annual_pending_boundary')
-            state['annual_completed'] = {'year': year, 'boundary': state['checkpoint'],
+            completed_boundary = state.pop('annual_pending_boundary')
+            state['annual_completed'] = {'year': year, 'boundary': completed_boundary,
                                          'report_sha256': digest(baseline_output.read_bytes()),
                                          'deferred_year_candidates': result['deferred_year_candidates'],
                                          'baseline_complete': True,

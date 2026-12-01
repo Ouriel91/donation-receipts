@@ -1,5 +1,5 @@
 """Private document catalog. This records extraction, never successful publication."""
-from contextlib import closing, nullcontext
+from contextlib import closing, contextmanager, nullcontext
 from copy import deepcopy
 from dataclasses import asdict
 from src.logger import stage, emit, metric, snapshot
@@ -721,3 +721,115 @@ def document_paths(receipts_dir, account, state, keys):
             if source.is_file() and digest(source.read_bytes()) == key:
                 paths.append(source)
     return tuple(paths)
+
+
+RUN_OUTCOMES = frozenset({'success', 'success_with_pending', 'retryable',
+                          'integrity_failure', 'interrupted', 'pending', 'partial'})
+
+
+def read_run_state(root):
+    path = safe_path(Path(root) / 'product-run-state.json')
+    state = json.loads(path.read_bytes()) if path.is_file() else {
+        'version': 1, 'runs': {}, 'reports': {}}
+    if (state.get('version') != 1 or not isinstance(state.get('runs'), dict)
+            or not isinstance(state.get('reports'), dict)):
+        raise SyncError('invalid_run_state', 'Restore the private run state before proceeding')
+    return state
+
+
+def stamp_run(root, workflow, scope, run_id, attempted, *, outcome=None, stages=None,
+              coverage=None, reports=None):
+    """Update private metadata while the caller owns the user lock.
+
+    Reports are verified commits keyed by relative report path. Their records
+    may include the exact source versions consumed by a COMBINED commit.
+    """
+    from datetime import datetime, timezone
+
+    if outcome is not None and outcome not in RUN_OUTCOMES:
+        raise ValueError('Invalid run outcome')
+    state = read_run_state(root)
+    key = json.dumps([workflow, scope], separators=(',', ':'))
+    entry = state['runs'].setdefault(key, {})
+    entry.update(workflow=workflow, scope=scope, run_id=run_id,
+                 last_attempt=attempted, outcome=outcome or 'running',
+                 stages=stages or {}, coverage=coverage or [])
+    now = datetime.now(timezone.utc).isoformat()
+    if outcome in {'success', 'success_with_pending'}:
+        entry['last_success'] = now
+    for name, report in (reports or {}).items():
+        prior = state['reports'].get(name)
+        changed = (prior or {}).get('last_change')
+        if report.get('changed') and (prior or {}).get('content_digest') != report['content_digest']:
+            changed = now
+        state['reports'][name] = {key: value for key, value in report.items() if key != 'changed'}
+        state['reports'][name]['last_change'] = changed
+    atomic_json(safe_path(Path(root) / 'product-run-state.json'), state)
+
+
+def stamp_running_progress(root, workflow, scope, stages, coverage):
+    state = read_run_state(root)
+    key = json.dumps([workflow, scope], separators=(',', ':'))
+    current = state['runs'][key]
+    if current['outcome'] != 'running':
+        raise SyncError('run_progress_inactive', 'Operational run is no longer active')
+    stamp_run(root, workflow, scope, current['run_id'], current['last_attempt'],
+              stages=stages, coverage=coverage)
+
+
+def provider_retryable(exc):
+    """Classify provider exceptions only, excluding local storage errors."""
+    import errno
+    import http.client
+    import socket
+    import ssl
+    from google.auth.exceptions import RefreshError, TransportError
+    from googleapiclient.errors import HttpError
+    from httplib2 import HttpLib2Error
+
+    if isinstance(exc, HttpError):
+        if exc.resp.status != 403:
+            return exc.resp.status in {408, 429, 500, 502, 503, 504}
+        try:
+            reasons = {item.get('reason') for item in json.loads(exc.content).get('error', {}).get('errors', [])}
+        except (TypeError, ValueError, AttributeError):
+            return False
+        return bool(reasons & {'rateLimitExceeded', 'userRateLimitExceeded'})
+    return (isinstance(exc, (ConnectionError, TimeoutError, socket.gaierror, ssl.SSLError,
+                             TransportError, RefreshError, HttpLib2Error, http.client.IncompleteRead))
+            or isinstance(exc, OSError) and exc.errno in {
+                errno.ENETUNREACH, errno.EHOSTUNREACH, errno.ETIMEDOUT, errno.ECONNRESET,
+                errno.ECONNABORTED, errno.EPIPE})
+
+
+@contextmanager
+def track_run(root, workflow, scope, *, coverage=None):
+    """Record an operation under the caller's user lock."""
+    run_id = uuid4().hex
+    attempted = datetime.now(timezone.utc).isoformat()
+    stages, reports = {}, {}
+    stamp_run(root, workflow, scope, run_id, attempted, coverage=coverage)
+    try:
+        yield stages, reports
+    except BaseException as exc:
+        code = getattr(exc, 'code', '')
+        if not isinstance(exc, Exception):
+            outcome = 'interrupted'
+        elif code == 'pending_donation_date':
+            outcome = 'pending'
+        elif provider_retryable(exc) or code in {
+                'gmail_discovery_interrupted', 'delta_pending_review_or_retry', 'attachment_download_retry'}:
+            outcome = 'retryable'
+        else:
+            outcome = 'integrity_failure'
+        try:
+            stamp_run(root, workflow, scope, run_id, attempted, outcome=outcome, stages=stages,
+                      coverage=coverage, reports=reports)
+        except Exception as stamp_error:
+            exc.add_note(f'Could not persist run outcome ({type(stamp_error).__name__})')
+        raise
+    else:
+        outcome = ('partial' if stages.get('partial') else
+                   'success_with_pending' if stages.get('pending') else 'success')
+        stamp_run(root, workflow, scope, run_id, attempted, outcome=outcome, stages=stages,
+                  coverage=coverage, reports=reports)

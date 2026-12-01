@@ -2,7 +2,7 @@
 from collections import defaultdict
 from contextlib import closing
 from copy import copy
-from dataclasses import dataclass, replace
+from dataclasses import asdict, dataclass, replace
 import json
 from pathlib import Path
 
@@ -12,11 +12,11 @@ from openpyxl.utils import get_column_letter
 from src.annual_excel_summary import _column as display_column, write_summary
 from src.attachment_saver import MONTH_NAMES
 from src.delta_sync import all_rows, managed_rows
-from src.private_runtime import new_bytes, operational_lock, safe_path
+from src.private_runtime import atomic_json, new_bytes, operational_lock, safe_path
 from src.receipt_deduplication import Donation, _identity, _possibly_same, consolidate_receipts
 from src.receipt_summary import COLUMN_HEADERS_HE, SOURCE_SHEET, _MONTH_SHEET_NAMES, _write_month_sheet, refresh_published_warnings
 from src.report_layout import _FIELD_ALIASES, _local_pdf_address, _report_field_columns
-from src.sync_state import digest, document_paths, donation_date
+from src.sync_state import digest, document_paths, donation_date, read_run_state, track_run
 from src.receipt_metadata_extractor import ReceiptMetadata
 from src.sync_workbook import (ID_HEADER, INDEX, LIVE_HEADERS, _column, load, metadata,
                                replace_verified, signature, write_index, write_totals)
@@ -41,11 +41,13 @@ class PublishedDonation:
     hashes: frozenset
     paths: tuple[Path, ...]
     distinct: bool
+    aliases: tuple = ()
+    path_hashes: tuple = ()
 
 
 def _catalog(scope, account):
     documents = {}
-    exclusions = {}
+    exclusions, decisions = {}, {}
     for flow in ('delta', 'sync'):
         path = safe_path(scope.runtime / f'{flow}-{account}.json')
         if not path.exists():
@@ -53,19 +55,23 @@ def _catalog(scope, account):
         state = json.loads(path.read_bytes())
         if account == 'manual' and flow == 'sync':
             exclusions = state.get('manual_exclusion_history', {})
+        for field in ('historical_section46', 'reviewed_oc_pairs'):
+            if field in state:
+                decisions.setdefault(field, {}).update(state[field])
         for key, entry in state['documents'].items():
             if key in documents:
                 entry = {**documents[key], **entry,
                          'paths': list(dict.fromkeys(documents[key]['paths'] + entry['paths']))}
             documents[key] = entry
-    return {'documents': documents, 'manual_exclusion_history': exclusions}
+    return {'documents': documents, 'manual_exclusion_history': exclusions, 'decisions': decisions}
 
 
-def _read(scope, account, year):
+def _read(scope, account, year, catalog=None):
     path = annual_report(scope.reports, account, year)
     if not path.is_file():
         return [], [(account, '', 'source_report_missing', ())]
-    catalog = _catalog(scope, account)
+    if catalog is None:
+        catalog = _catalog(scope, account)
     base = safe_path(scope.receipts / account)
     from src.manual_exclusion import excluded_publications
     excluded = excluded_publications(catalog, year) if account == 'manual' else set()
@@ -112,11 +118,13 @@ def _read(scope, account, year):
             accepted.append(PublishedDonation(account, publication, meta, status, protected,
                                                frozenset(physical.values()), tuple(sorted(physical, key=lambda p: (physical[p] != entry.get('representative_document'), p))),
                                                any(catalog['documents'].get(sha, {}).get('review_decision', {}).get('action') == 'distinct'
-                                                   for sha in physical.values())))
+                                                   for sha in physical.values()),
+                                               tuple(entry.get('historical_publication_ids', ())),
+                                               tuple(physical.items())))
     return accepted, review
 
 
-def _components(items):
+def _components(items, catalogs=None):
     neighbors = [set() for _ in items]
     keys = [_identity(item.meta) for item in items]
     for i, first in enumerate(items):
@@ -126,7 +134,20 @@ def _components(items):
                 continue
             exact = first.hashes & second.hashes
             possible = not (first.distinct or second.distinct) and _possibly_same(keys[i], keys[j])
-            if exact or possible:
+            if catalogs is not None and possible and not exact:
+                from src.sync_workbook import _oc_source_names, _reserved_oc_names, verified_copy_source
+                evidence, names = [], []
+                for row in (first, second):
+                    sources = []
+                    for path in row.paths:
+                        sha = digest(path.read_bytes())
+                        entry = catalogs[row.account]['documents'].get(sha, {})
+                        evidence.append((sha, path, row.account, entry))
+                        sources.extend(_oc_source_names(path, row.account, entry))
+                    names.append(sources)
+                if _reserved_oc_names(*names) and verified_copy_source(evidence, keys[i]) is None:
+                    possible = False
+            if not (first.distinct or second.distinct) and (exact or possible):
                 neighbors[i].add(j)
                 neighbors[j].add(i)
     seen = set()
@@ -228,14 +249,83 @@ def _migrate_combined_name(path, year):
     legacy.unlink()
 
 
-def run_combined(scope, year):
+def _contributors(path):
+    if not path.is_file():
+        return {}
+    with closing(load(path)) as wb:
+        return {(account, source): (key, set(hashes.split(',')) if hashes else set())
+                for key, account, source, hashes in wb[_PROVENANCE].iter_rows(
+                    min_row=2, max_col=4, values_only=True) if key is not None}
+
+
+def _source_version(path, catalog, rows, review, excluded):
+    observed = digest(path.read_bytes()) if path.is_file() else None
+    financial = [
+        [row.publication, asdict(row.meta), row.status, sorted(row.protected),
+         sorted(row.hashes), [str(pdf) for pdf in row.paths], row.distinct, row.aliases]
+        for row in rows
+    ]
+    evidence = {sha: catalog['documents'].get(sha, {})
+                for row in rows for sha in sorted(row.hashes)}
+    publication_ids = {source for row in rows for source in (row.publication, *row.aliases)}
+    decisions = {field: {key: proof for key, proof in candidates.items() if key in publication_ids}
+                 for field, candidates in catalog['decisions'].items()}
+    effective = [financial, evidence, decisions, sorted(excluded), catalog['manual_exclusion_history'],
+                 [[source, reason, [str(pdf) for pdf in paths]] for _, source, reason, paths in review]]
+    availability = ('missing' if not observed else 'present' if rows else
+                    'incomplete' if review else 'excluded' if excluded else 'empty')
+    return {'workbook_sha256': observed,
+            'effective_sha256': digest(json.dumps(effective, sort_keys=True, default=str).encode()),
+            'availability': availability}
+
+
+def _report_stamp(raw_sha, wb, versions, contributors, *, changed):
+    from src.sync_workbook import interactive_signature
+
+    return {'workbook_sha256': raw_sha,
+            'content_digest': digest(repr((signature(wb), interactive_signature(wb))).encode()),
+            'digest_version': 1, 'consumed_sources': versions,
+            'contributors': [[account, source, key, sorted(hashes)]
+                             for (account, source), (key, hashes) in sorted(contributors.items())],
+            'changed': changed}
+
+
+def run_combined(scope, year, *, lock_owner=None):
     if not 1900 <= year <= 9998:
         raise ValueError('Invalid combined report year')
     scope.require()
-    with operational_lock(scope.runtime), closing(Workbook()) as wb:
+    with operational_lock(scope.runtime, owner=lock_owner), track_run(scope.runtime, 'combined', [year]) as (
+            stages, report_stamps), closing(Workbook()) as wb:
         path = annual_report(scope.reports, 'combined', year)
+        name = path.relative_to(scope.reports).as_posix()
+        intent_path = safe_path(scope.runtime / f'combined-{year}-intent.json')
         _migrate_combined_name(path, year)
         previous, before, original = _previous(path)
+        prior = read_run_state(scope.runtime)['reports'].get(name, {})
+        uncertain_contributors = []
+        if intent_path.is_file():
+            intent = json.loads(intent_path.read_bytes())
+            if intent.get('version') != 1 or intent.get('year') != year:
+                raise ValueError('Invalid COMBINED publication intent')
+            actual = digest(before) if before is not None else None
+            pending = intent['report']
+            if prior.get('workbook_sha256') == pending['workbook_sha256'] and prior.get('consumed_sources') == pending['consumed_sources']:
+                pass  # The intent was already acknowledged; a later workbook edit is a new input.
+            elif actual == pending['workbook_sha256']:
+                # Acknowledge only the input versions bound to the bytes on disk.
+                prior = pending
+                report_stamps[name] = pending
+            elif actual is None:
+                uncertain_contributors = pending['contributors']
+            elif actual != intent['previous_sha256']:
+                raise ValueError('COMBINED workbook changed during unacknowledged publication')
+        required = {(account, source): (key, set(hashes))
+                    for account, source, key, hashes in [*uncertain_contributors, *prior.get('contributors', [])]}
+        if before is not None:
+            for source, (key, hashes) in _contributors(path).items():
+                prior_key, prior_hashes = required.get(source, (key, set()))
+                required[source] = (prior_key, prior_hashes | hashes)
+        previous.update({source: key for source, (key, _) in required.items()})
         accounts = []
         for folder in scope.accounts.iterdir():
             if folder.name.startswith('.') or not folder.is_dir():
@@ -243,11 +333,32 @@ def run_combined(scope, year):
             account = identifier(folder.name)
             scope.require_account(account)
             accounts.append(account)
-        items, queue = [], []
+        items, queue, versions, catalogs, excluded = [], [], {}, {}, set()
+        inputs = {}
         for account in sorted(accounts, key=lambda value: (value != 'primary', value)) + ['manual']:
+            source = annual_report(scope.reports, account, year)
+            catalog = catalogs[account] = _catalog(scope, account)
+            snapshot = digest(source.read_bytes()) if source.is_file() else None
             rows, review = _read(scope, account, year)
+            from src.manual_exclusion import excluded_publications
+            exclusions = excluded_publications(catalog, year) if account == 'manual' and snapshot else set()
+            version = _source_version(source, catalog, rows, review, exclusions)
+            if version['workbook_sha256'] != snapshot:
+                raise ValueError('Source workbook changed while reading COMBINED inputs')
+            versions[source.relative_to(scope.reports).as_posix()] = version
+            excluded.update((account, key) for key in exclusions)
+            inputs[account] = (source, snapshot, {
+                pdf: sha for row in rows for pdf, sha in row.path_hashes
+            })
             items.extend(rows)
             queue.extend(review)
+        available = {(row.account, key): row.hashes
+                     for row in items for key in (row.publication, *row.aliases)}
+        blocked = [source for source, (_, expected) in required.items()
+                   if source not in excluded and (source not in available or not expected <= available[source])]
+        if blocked:
+            stages['pending'] = len(blocked)
+            return {'combined_pending': len(blocked), 'combined_review': len(queue)}
         wb.remove(wb.active)
         source_sheet = wb.create_sheet(SOURCE_SHEET)
         source_sheet.append(['תרומה בדוח', 'חודש שמירת מקור', 'פתיחת קובץ מקור'])
@@ -257,7 +368,7 @@ def run_combined(scope, year):
         provenance.sheet_state = 'veryHidden'
         months = defaultdict(list)
         used = set()
-        for component in _components(items):
+        for component in _components(items, catalogs):
             merged = _merge(component)
             if merged is None:
                 queue.extend((row.account, row.publication, 'ambiguous_cross_source_match', row.paths)
@@ -270,7 +381,8 @@ def run_combined(scope, year):
                 groups = [(component, merged)]
             for group, (meta, status) in groups:
                 ids = {(row.account, row.publication) for row in group}
-                known = {previous[source] for source in ids if source in previous}
+                prior_ids = ids | {(row.account, alias) for row in group for alias in row.aliases}
+                known = {previous[source] for source in prior_ids if source in previous}
                 available = known - used
                 payload = [scope.user, sorted(ids)]
                 key = min(available) if available else 'd-' + digest(json.dumps(payload).encode())
@@ -286,8 +398,7 @@ def run_combined(scope, year):
                     for pdf in paths:
                         row = next(row for row in group if pdf in row.paths)
                         sha = digest(pdf.read_bytes())
-                        catalog = _catalog(scope, row.account)
-                        candidates.append((sha, pdf, row.account, catalog['documents'].get(sha, {})))
+                        candidates.append((sha, pdf, row.account, catalogs[row.account]['documents'].get(sha, {})))
                     preferred = verified_copy_source(candidates, _identity(meta))
                     if preferred is not None:
                         paths = (preferred,) + tuple(pdf for pdf in paths if pdf != preferred)
@@ -330,6 +441,48 @@ def run_combined(scope, year):
         write_totals(wb, rows, False)
         write_index(wb, entries)
         write_summary(wb, year, rows)
-        if signature(wb) != original:
-            replace_verified(path, before, wb, backup_dir=scope.runtime / 'report-backups' / 'combined' / str(year))
+        contributors = {(account, source): (key, set(hashes.split(',')))
+                        for key, account, source, hashes in provenance.iter_rows(
+                            min_row=2, max_col=4, values_only=True) if key is not None}
+        represented = set(contributors)
+        represented.update((row.account, alias) for row in items
+                           if (row.account, row.publication) in contributors for alias in row.aliases)
+        unresolved = set(required) - represented - excluded
+        if unresolved:
+            stages['pending'] = len(unresolved)
+            return {'combined_pending': len(unresolved), 'combined_review': len(queue)}
+
+        def verify_inputs():
+            for account, (input_path, expected, evidence) in inputs.items():
+                actual = digest(input_path.read_bytes()) if input_path.is_file() else None
+                if actual != expected or _catalog(scope, account) != catalogs[account]:
+                    raise ValueError('COMBINED source version changed before acknowledgement')
+                if any(not pdf.is_file() or digest(pdf.read_bytes()) != sha for pdf, sha in evidence.items()):
+                    raise ValueError('COMBINED source evidence changed before acknowledgement')
+
+        changed = signature(wb) != original
+        if changed:
+            acknowledged = {}
+
+            def journal(candidate_sha):
+                verify_inputs()
+                acknowledged.update(_report_stamp(candidate_sha, wb, versions, contributors, changed=True))
+                atomic_json(intent_path, {'version': 1, 'year': year,
+                            'previous_sha256': digest(before) if before is not None else None,
+                            'report': acknowledged})
+
+            replace_verified(path, before, wb, backup_dir=scope.runtime / 'report-backups' / 'combined' / str(year),
+                             before_commit=journal)
+            if digest(path.read_bytes()) != acknowledged['workbook_sha256']:
+                raise ValueError('COMBINED workbook changed after replacement and before acknowledgement')
+        else:
+            verify_inputs()
+            if path.read_bytes() != before:
+                raise ValueError('COMBINED workbook changed before no-change acknowledgement')
+            # Replace any obsolete intent with the acknowledged input versions.
+            acknowledged = _report_stamp(digest(before), wb, versions, contributors,
+                                         changed=bool(report_stamps.get(name, {}).get('changed')))
+            atomic_json(intent_path, {'version': 1, 'year': year, 'previous_sha256': digest(before),
+                        'report': acknowledged})
+        report_stamps[name] = acknowledged
         return {'combined_donations': len(rows), 'combined_review': len(queue)}

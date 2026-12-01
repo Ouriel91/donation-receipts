@@ -1,7 +1,7 @@
 """Unified ingestion, conservative consolidation, and transactional annual sync."""
 from collections import Counter, defaultdict
 from src.logger import stage, emit, metric, snapshot
-from contextlib import redirect_stdout
+from contextlib import nullcontext, redirect_stdout
 from dataclasses import replace
 import io
 from pathlib import Path
@@ -16,12 +16,16 @@ from src.annual_excel_summary import summary_name, write_summary
 from src.gmail_runner import run_gmail
 from src.organization_cache import OrganizationCache
 from src.private_runtime import atomic_json, operational_lock, registry_root, safe_path
-from src.receipt_deduplication import Donation
+from src.receipt_deduplication import Donation, receipt_amount
 from src.receipt_summary import _finalize_row
 from src.section46_live import LiveSection46
 from src.sync_state import IDENTIFIER_REFRESH_VERSION, SyncError, catalog_documents, digest, document_paths, donation_date, effective_metadata, groups, identity
 from src.sync_workbook import (bootstrap, enrich_candidates, load, replace_verified, signature,
                                write_index, write_sources, write_totals, stamp_published_locations, metadata, same_historical_review, classify_receipts, filter_verified_pdf_rows, sync_approved_identifiers, refresh_published_rows, apply_verified_table_amounts)
+
+
+class AttachmentDownloadRetry(RuntimeError):
+    code = 'attachment_download_retry'
 
 
 def historical_review_counts(consolidated, legacy, published_docs, *, require_source_binding=False):
@@ -52,7 +56,7 @@ def historical_review_counts(consolidated, legacy, published_docs, *, require_so
     return counts
 
 
-def publish(receipts_dir, reports_dir, accounts_dir, account, year, root, *, plan=False, allowed_years=None, full_report=False, resume_processing=False, refresh_base=False, public_registry=None, user=None, identity_scope=None, prepared_catalog=None, manual_review=None):
+def publish(receipts_dir, reports_dir, accounts_dir, account, year, root, *, plan=False, allowed_years=None, full_report=False, resume_processing=False, refresh_base=False, public_registry=None, user=None, identity_scope=None, prepared_catalog=None, manual_review=None, report_stamps=None, incremental=False):
     """Reconcile ALL account documents and tax years; year is the requested report.
 
     Extraction catalog IDs may be pending. Only the index inside an atomically
@@ -61,6 +65,10 @@ def publish(receipts_dir, reports_dir, accounts_dir, account, year, root, *, pla
     stage("CONFIG")
     config = load_account_config(accounts_dir, account)
     manual = account == 'manual'
+    scoped_full = full_report and user is not None
+    source_bound = full_report or incremental
+    layout = source_bound or manual
+    deferred = set()
     if prepared_catalog is not None:
         catalog_path, state = prepared_catalog
     elif full_report and not plan:
@@ -69,9 +77,14 @@ def publish(receipts_dir, reports_dir, accounts_dir, account, year, root, *, pla
                                       resume=resume_processing, refresh_base=refresh_base)
     else:
         catalog_path, state = catalog_documents(receipts_dir, account, root, config)
-    if not plan and manual:
-        from src.sync_state import stage_saved_tax_layout
-        stage_saved_tax_layout(state, receipts_dir, account, config, {year})
+    if not plan and (manual or incremental):
+        from src.sync_state import stage_saved_table_amounts, stage_saved_tax_layout
+        years_to_refresh = ({year} if manual else
+                            {date.year for item in state['documents'].values()
+                             if (date := donation_date(effective_metadata(item))) is not None})
+        if incremental:
+            stage_saved_table_amounts(state, receipts_dir, account, config, years_to_refresh)
+        stage_saved_tax_layout(state, receipts_dir, account, config, years_to_refresh)
     base = safe_path(Path(reports_dir) / account)
     years = {year}
     if not manual:
@@ -93,10 +106,12 @@ def publish(receipts_dir, reports_dir, accounts_dir, account, year, root, *, pla
             if before is None:
                 wb.remove(wb.active)
             original = signature(wb)
-            entries, rows, historical, indexed = bootstrap(wb, output, Path(receipts_dir) / account, account, state, reconcile_sources=full_report, identity_scope=identity_scope or account, scoped=user is not None, archive_backup_dir=root / "report-backups" / account / str(tax_year))
+            entries, rows, historical, indexed = bootstrap(wb, output, Path(receipts_dir) / account, account, state, reconcile_sources=source_bound and (not scoped_full or tax_year == year), identity_scope=identity_scope or account, scoped=user is not None, archive_backup_dir=root / "report-backups" / account / str(tax_year))
             workbooks[tax_year] = dict(wb=wb, path=output, before=before, original=original,
-                                      entries=entries, rows=rows, indexed=indexed, additions={})
-            legacy.update(historical)
+                                      entries=entries, rows=rows, indexed=indexed, additions={},
+                                      prior_ids=set(rows))
+            if not scoped_full or tax_year == year:
+                legacy.update(historical)
             for donation_id, entry in entries.items():
                 if donation_id in locations:
                     raise ValueError('Donation published in multiple tax-year workbooks')
@@ -121,7 +136,7 @@ def publish(receipts_dir, reports_dir, accounts_dir, account, year, root, *, pla
         consolidated = ([Donation(effective_metadata(item),(Path(key),))
                          for key,item in state['documents'].items()] +
                         [Donation(meta,(Path(key),)) for key,meta in legacy.items()]
-                        if full_report and year==2026 else groups(state, legacy))
+                        if incremental or full_report and (scoped_full or year == 2026) else groups(state, legacy))
         counts['merged_groups']+=sum(len(g.sources)>1 and g.suspected_group is None for g in consolidated)
         counts['merged_copies']+=sum(len(g.sources)-1 for g in consolidated if g.suspected_group is None)
         counts['suspected_groups']=len({g.suspected_group for g in consolidated if g.suspected_group is not None})
@@ -131,9 +146,9 @@ def publish(receipts_dir, reports_dir, accounts_dir, account, year, root, *, pla
         snapshot('DEDUP', 'complete', 'merged_groups', 'merged_copies', 'suspected_groups')
         # Full 2026 publishes from the SHA-owned rows, but still needs the
         # historical candidate graph to check unresolved document bindings.
-        review_groups = groups(state, legacy) if full_report and year == 2026 and legacy else consolidated
+        review_groups = groups(state, legacy) if source_bound and legacy else consolidated
         review = historical_review_counts(review_groups, legacy, published_docs,
-                                          require_source_binding=full_report)
+                                          require_source_binding=source_bound)
         if review['unresolved_historical_document_groups']:
             raise SyncError('historical_source_conflict',
                             'Ambiguous historical/document binding; source absence has not been established')
@@ -152,6 +167,9 @@ def publish(receipts_dir, reports_dir, accounts_dir, account, year, root, *, pla
                 if donated is None or donated.year != year:
                     continue
             keys = {str(p) for p in group.sources}
+            if any(state['documents'].get(key, {}).get('review_decision', {}).get('action')
+                   in {'existing', 'not-donation'} for key in keys):
+                continue
             published = set().union(*(published_docs[k] for k in keys if k in published_docs))
             if len(published) > 1:
                 if not same_historical_review(historical_entries, published):
@@ -169,15 +187,31 @@ def publish(receipts_dir, reports_dir, accounts_dir, account, year, root, *, pla
             if published:
                 donation_id = published.pop()
                 tax_year = locations[donation_id]
+                if scoped_full and tax_year != year:
+                    continue
             else:
                 known = {state['documents'][k]['logical_id'] for k in keys
                          if k in state['documents'] and state['documents'][k]['logical_id']}
                 donation_id = min(known) if known else identity(identity_scope or account, keys)
                 date = donation_date(group.metadata)
-                if not date:
+                if not date or ((incremental or scoped_full)
+                                and 'תאריך מתוך שם הקובץ' in group.metadata.notes
+                                and not any(state['documents'].get(key, {}).get('donation_date_override') for key in keys)):
                     counts['pending_date'] += 1
+                    for key in keys.intersection(state['documents']):
+                        state['documents'][key]['publication_pending'] = 'unverified_donation_date'
                     continue
                 tax_year = date.year
+                if scoped_full and tax_year != year or incremental and allowed_years is not None and tax_year not in allowed_years:
+                    deferred.update(keys.intersection(state['documents']))
+                    for key in keys.intersection(state['documents']):
+                        state['documents'][key]['publication_pending'] = 'deferred_tax_year'
+                    continue
+                if (incremental or scoped_full) and receipt_amount(group.metadata.amount) is None:
+                    counts['pending_document'] += 1
+                    for key in keys.intersection(state['documents']):
+                        state['documents'][key]['publication_pending'] = 'invalid_donation_amount'
+                    continue
                 if donation_id in locations:
                     # Previously consolidated group split by conflicting new evidence.
                     raise ValueError('Consolidation changed; manual review required')
@@ -201,10 +235,16 @@ def publish(receipts_dir, reports_dir, accounts_dir, account, year, root, *, pla
             for key in keys:
                 if key in state['documents']:
                     state['documents'][key]['logical_id'] = donation_id
+                    state['documents'][key].pop('publication_pending', None)
+        counts['pending_year'] = len(deferred)
         # Gmail arrival can reveal a year absent from the disk-only plan. Guard
         # the COMPLETE write set before ANY official request or XLSX publication.
         affected_years = {y for y, book in workbooks.items() if book['rows'] or book['additions']}
-        authorized = {year} if allowed_years is None else set(allowed_years)
+        if scoped_full:
+            affected_years &= {year}
+        if incremental and allowed_years is not None:
+            affected_years &= set(allowed_years)
+        authorized = (affected_years if incremental else {year}) if allowed_years is None else set(allowed_years)
         if full_report and affected_years - {year}:
             raise SyncError('full_single_canonical', 'Full publishes exactly the requested annual canonical')
         if not affected_years <= authorized:
@@ -216,7 +256,7 @@ def publish(receipts_dir, reports_dir, accounts_dir, account, year, root, *, pla
                                        'migration': not b['indexed']}
                               for y, b in workbooks.items() if b['rows'] or b['additions']},
                     'api_requests': 0, **dict(review)}
-        if full_report and counts['pending_date']:
+        if full_report and not scoped_full and counts['pending_date']:
             raise SyncError('pending_donation_date', 'Full base retains undated sources; publication blocked')
         stage('REGISTRY')
         registry = OrganizationCache(public_registry or root / 'organizations.json')
@@ -227,7 +267,9 @@ def publish(receipts_dir, reports_dir, accounts_dir, account, year, root, *, pla
         # one year; a cache-covered early year must not suppress a needed check
         # for another year through LiveSection46.seen.
         dates, names = defaultdict(set), {}
-        for book in workbooks.values():
+        for tax_year, book in workbooks.items():
+            if scoped_full and tax_year != year:
+                continue
             metas = [metadata(ws, row) for ws, row in book['rows'].values()]
             metas += [item.metadata for item in book['additions'].values()]
             for meta in metas:
@@ -247,17 +289,19 @@ def publish(receipts_dir, reports_dir, accounts_dir, account, year, root, *, pla
         # Pending logical assignments are recoverable, but confer NO publication.
         atomic_json(catalog_path, state)
         for tax_year, book in workbooks.items():
+            if scoped_full and tax_year != year or incremental and allowed_years is not None and tax_year not in allowed_years:
+                continue
             wb, entries, rows = book['wb'], book['entries'], book['rows']
             if not rows and not book['additions'] and not ((full_report or manual) and tax_year == year):
                 continue
             stage('EXCEL')
             corrections = Counter()
-            if (full_report or manual) and tax_year == year:
+            if incremental or (full_report or manual) and tax_year == year:
                 corrections['staged'] = sync_approved_identifiers(
                     entries, rows, state, assignments, year=tax_year,
                     legacy=account == 'primary' and tax_year == 2026,
                 )
-            if full_report or manual:
+            if layout:
                 corrections['staged'] += apply_verified_table_amounts(entries, rows, state, Path(receipts_dir) / account, tax_year)
                 from src.sync_workbook import apply_verified_tax_layout
                 corrections['staged'] += apply_verified_tax_layout(entries, rows, state, Path(receipts_dir) / account, tax_year)
@@ -303,19 +347,22 @@ def publish(receipts_dir, reports_dir, accounts_dir, account, year, root, *, pla
             else:
                 with TemporaryDirectory(prefix='donation-sync-') as temporary:
                     enrich_candidates(wb, entries, rows, book['additions'], root, live, config, Path(temporary),
-                                      digest(book['before']) if book['before'] else None, preserve_verified=manual, source_state=state if manual else None,
-                                      review_counts=corrections if manual else None)
+                                      digest(book['before']) if book['before'] else None, preserve_verified=layout, source_state=state if layout else None,
+                                      review_counts=corrections if layout else None)
             for donation_id in entries:
                 entries[donation_id]['documents'] = sorted(set(entries[donation_id]['documents']) | assignments[donation_id])
             relink = set()
-            if full_report:
+            if source_bound:
                 previous = {key: entry.get('representative_document') for key, entry in entries.items()}
                 counts['merged_copies'] += filter_verified_pdf_rows(
-                    wb, entries, rows, state, Path(receipts_dir) / account, year=tax_year)
+                    wb, entries, rows, state, Path(receipts_dir) / account, year=tax_year,
+                    preserve_ids=book['prior_ids'] if user is not None else ())
+                if user is not None:
+                    counts['published'] -= len(set(book['additions']) - set(rows))
                 relink = {key for key, entry in entries.items()
                           if entry.get('representative_document') != previous.get(key)}
                 atomic_json(catalog_path, state)
-            if full_report or manual:
+            if layout:
                 from src.sync_workbook import apply_group_copy_preference
                 relink.update(apply_group_copy_preference(entries, rows, state, Path(receipts_dir) / account))
             write_sources(wb, entries, rows, state, receipts_dir, account)
@@ -323,31 +370,43 @@ def publish(receipts_dir, reports_dir, accounts_dir, account, year, root, *, pla
             if manual:
                 from src.manual_exclusion import apply_workbook_exclusions, excluded_publications
                 active_rows = apply_workbook_exclusions(rows, excluded_publications(state, tax_year))
-            write_totals(wb, active_rows, book['indexed'], preserve_formulas=full_report or manual)
-            if full_report or manual:
+            write_totals(wb, active_rows, book['indexed'], preserve_formulas=layout)
+            if layout:
                 from src.report_layout import apply_full_report
                 # Finalize orphan ledger links and source choices from late merges.
                 link_counts = apply_full_report(wb, rows, entries, state, receipts_dir, account, root,
                     workbook_path=book['path'],
-                    selected_ids=set(rows) if manual else relink, finalize=True, config=config, scoped=user is not None, registry=live.registry)
+                    selected_ids=set(rows) if manual or incremental else relink, finalize=True, config=config, scoped=user is not None, registry=live.registry)
                 counts.update(link_counts)
+            if incremental:
+                counts.update(classify_receipts(wb, entries, rows, live.registry, live))
             refresh_published_rows(entries, rows, state, config, tax_year)
             write_index(wb, entries)
-            if full_report:
+            if source_bound:
                 wb['_Sync publications']['D1'] = 'Full report layout v1'
-            if full_report or manual or summary_name(tax_year) in wb:
+            if layout or summary_name(tax_year) in wb:
                 stamp_published_locations(wb, entries, rows)
                 write_summary(wb, tax_year, active_rows)
             if manual_review is not None:
                 from src.manual_receipts import write_review
                 write_review(wb, Path(receipts_dir) / account, manual_review)
-            if signature(wb) != book['original']:
+            content = signature(wb)
+            changed = content != book['original']
+            if changed:
                 stage('PUBLISH')
                 replace_verified(book['path'], book['before'], wb,
-                    backup_dir=root/'report-backups'/account/str(tax_year) if full_report or manual else None)
+                    backup_dir=root/'report-backups'/account/str(tax_year) if layout else None)
                 counts['corrections_published'] += corrections['staged']
                 counts['reports_updated'] += 1
                 emit('PUBLISH', 'complete', reports_updated=counts['reports_updated'])
+            if report_stamps is not None and book['path'].is_file():
+                from src.sync_workbook import interactive_signature
+                name = book['path'].relative_to(safe_path(reports_dir)).as_posix()
+                report_stamps[name] = {
+                    'workbook_sha256': digest(book['path'].read_bytes()),
+                    'content_digest': digest(repr((content, interactive_signature(wb))).encode()),
+                    'digest_version': 1, 'changed': changed,
+                }
         live.counts['unique_organizations'] = len(dates)
         counts.update(live.counts)
         counts.setdefault('api_requests', 0)
@@ -357,7 +416,32 @@ def publish(receipts_dir, reports_dir, accounts_dir, account, year, root, *, pla
             book['wb'].close()
 
 
-def run_sync(*, provider, receipts_dir, reports_dir, accounts_dir, manifest_path, account, year, root=None, plan=False, allowed_years=None, full_report=False, reprocess=False, resume_pending=False, refresh_base=False, public_registry=None, user=None, identity_scope=None):
+def run_annual_full(scope, account, year, provider_factory, *, now=None, lock_owner=None,
+                    plan=False, allowed_years=None, reprocess=False,
+                    resume_pending=False, refresh_base=False):
+    from datetime import datetime, timezone
+    from zoneinfo import ZoneInfo
+
+    config = load_account_config(scope.accounts, account)
+    zone = ZoneInfo(config.operating_timezone if config else 'Asia/Jerusalem')
+    now = now or datetime.now(timezone.utc)
+    left = int(datetime(year, 1, 1, tzinfo=zone).timestamp())
+    end = int(datetime(year + 1, 1, 1, tzinfo=zone).timestamp())
+    right = min(end, int(now.timestamp()) + 1)
+    coverage = (left, right) if left < right else None
+    query = f'has:attachment after:{left-1} before:{right if coverage else end}'
+    provider = None if resume_pending else provider_factory(scope.accounts / account, query=query)
+    return run_sync(provider=provider, receipts_dir=scope.receipts, reports_dir=scope.reports,
+                    accounts_dir=scope.accounts, manifest_path=scope.manifest, account=account,
+                    year=year, root=scope.runtime, public_registry=scope.registry, user=scope.user,
+                    identity_scope=scope.identity_scope(account), full_report=True,
+                    full_coverage=coverage, lock_owner=lock_owner, plan=plan,
+                    allowed_years=allowed_years, reprocess=reprocess,
+                    resume_pending=resume_pending, refresh_base=refresh_base)
+
+
+def run_sync(*, provider, receipts_dir, reports_dir, accounts_dir, manifest_path, account, year, root=None, plan=False, allowed_years=None, full_report=False, reprocess=False, resume_pending=False, refresh_base=False, public_registry=None, user=None, identity_scope=None, full_coverage=None, lock_owner=None):
+    scoped_full = full_report and user is not None
     if not re.fullmatch(r'[A-Za-z0-9_-]+', account) or not 1900 <= year <= 9998:
         raise ValueError('Invalid account or year')
     if allowed_years is not None and (not allowed_years or year not in allowed_years
@@ -377,16 +461,28 @@ def run_sync(*, provider, receipts_dir, reports_dir, accounts_dir, manifest_path
         raise ValueError('Existing operational registry required')
     if full_report and root.is_relative_to(safe_path(reports_dir)):
         raise ValueError('Full runtime staging must be outside reports')
-    with operational_lock(root):
+    from src.sync_state import track_run
+
+    tracking = (track_run(root, 'primary_full', [account, year], coverage=[f'delta-{account}.json'])
+                if full_report and not plan else nullcontext(({}, None)))
+    with operational_lock(root, owner=lock_owner), tracking as (stages, report_stamps):
         ingestion_error = None
         results = []
+        discovery_options = {}
+        if full_coverage is not None or scoped_full:
+            from src.delta_sync import record_full_discovery
+
+            def stage_discovery(messages):
+                record_full_discovery(root, account, None, None, messages)
+
+            discovery_options['on_discovery'] = stage_discovery
         # Legacy runner emits private paths and errors; sync emits counts/types only.
         with redirect_stdout(io.StringIO()):
             try:
                 if not plan and not resume_pending:
                     results = run_gmail(provider, receipts_dir, manifest_path, False,
                                         resumable=True, pdf_only=True, reprocess=reprocess,
-                                        recover_origins=full_report)
+                                        recover_origins=full_report, retain_unreadable=scoped_full, **discovery_options)
             except Exception as exc:
                 ingestion_error = exc
             # Full must fail before any canonical publication once ingestion failed.
@@ -395,15 +491,25 @@ def run_sync(*, provider, receipts_dir, reports_dir, accounts_dir, manifest_path
             if full_report:
                 if ingestion_error is not None:
                     raise ingestion_error
-                if any(r.get('retry_required') for r in results):
-                    raise RuntimeError('Attachment download failures; rerun required')
+                if not scoped_full and any(r.get('retry_required') for r in results):
+                    raise AttachmentDownloadRetry('Attachment download failures; rerun required')
             counts = publish(receipts_dir, reports_dir, accounts_dir, account, year, root,
-                plan=plan, allowed_years=allowed_years, full_report=full_report, resume_processing=resume_pending, refresh_base=refresh_base, public_registry=public_registry, user=user, identity_scope=identity_scope)
+                plan=plan, allowed_years=allowed_years, full_report=full_report, resume_processing=resume_pending, refresh_base=refresh_base, public_registry=public_registry, user=user, identity_scope=identity_scope,
+                report_stamps=report_stamps)
         if ingestion_error is not None:
             raise ingestion_error
-        if any(r.get('retry_required') for r in results):
-            raise RuntimeError('Attachment download failures; rerun required')
+        attachment_pending = sum(bool(r.get('retry_required')) for r in results)
+        if attachment_pending and not scoped_full:
+            raise AttachmentDownloadRetry('Attachment download failures; rerun required')
+        counts['attachment_pending'] = attachment_pending
+        if scoped_full:
+            counts['retryable_messages'] = sum(bool(r.get('provider_retries')) for r in results)
         counts['rejected_attachments'] = sum(len(r.get('skipped_attachments', [])) for r in results)
-        if not plan and counts.get('pending_date'):
+        if not plan and not scoped_full and counts.get('pending_date'):
             raise SyncError('pending_donation_date', 'Receipts pending a valid donation date; original documents retained in catalog')
+        if full_coverage is not None and not plan and not resume_pending:
+            record_full_discovery(root, account, *full_coverage, ())
+            stages['discovery'] = 'durable'
+        stages['publication'] = 'changed' if counts.get('reports_updated') else 'unchanged'
+        stages['pending'] = sum(counts.get(key, 0) for key in ('pending_date', 'pending_document', 'pending_year', 'attachment_pending'))
         return counts

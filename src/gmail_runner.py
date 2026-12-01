@@ -18,6 +18,8 @@ def run_gmail(
     resumable: bool = False,
     pdf_only: bool = False,
     recover_origins: bool = False,
+    on_discovery=None,
+    retain_unreadable=False,
 ) -> list[dict]:
     account = provider.account_dir.name
 
@@ -25,6 +27,8 @@ def run_gmail(
 
     stage('GMAIL')
     emails = provider.fetch_emails()
+    if on_discovery is not None:
+        on_discovery(emails)
     metric('messages_total', len(emails), absolute=True)
     stage('DOWNLOAD', messages_total=len(emails))
     print(f"[GMAIL] Found {len(emails)} emails")
@@ -69,6 +73,8 @@ def run_gmail(
         planned_paths = []
         skipped_attachments = []
         download_failed = False
+        provider_retries = 0
+        unreadable_pdfs = 0
 
         for attachment in attachments:
             filename = attachment.get("filename", "")
@@ -99,15 +105,23 @@ def run_gmail(
                 try:
                     content = provider.download_attachment(message_id, attachment_id)
                 except Exception as e:
+                    if resumable:
+                        from src.sync_state import SyncError
+                        if isinstance(e, SyncError):
+                            raise
                     metric('failed_files')
                     note_exception(e)
                     download_failed = True
+                    provider_retries += 1
                     skipped_attachments.append(f"download failed for {filename}: {e}")
                     continue
 
                 if filename.lower().endswith(".pdf"):
                     valid, reason = is_donation_pdf(content)
                     if not valid:
+                        if retain_unreadable and reason.startswith('could not extract PDF text:'):
+                            download_failed = True  # Retain the descriptor for durable retry.
+                            unreadable_pdfs += 1
                         metric('rejected_files')
                         skipped_attachments.append(
                             f"PDF content rejected ({reason}): {filename}"
@@ -148,6 +162,8 @@ def run_gmail(
                 "planned_paths": [],
                 "skipped_attachments": skipped_attachments,
                 "retry_required": download_failed,
+                "provider_retries": provider_retries,
+                "unreadable_pdfs": unreadable_pdfs,
                 "dry_run": dry_run,
             })
             continue
@@ -169,6 +185,8 @@ def run_gmail(
             "planned_paths": planned_paths,
             "skipped_attachments": skipped_attachments,
             "retry_required": download_failed,
+                "provider_retries": provider_retries,
+                "unreadable_pdfs": unreadable_pdfs,
             "dry_run": dry_run,
         })
     metric('messages_scanned', len(emails), absolute=True)

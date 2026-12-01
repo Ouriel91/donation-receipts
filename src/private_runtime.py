@@ -1,5 +1,6 @@
 """Shared bounded operational I/O and OS-released locks, not orchestration."""
 from contextlib import contextmanager
+from contextvars import ContextVar
 import json
 import errno
 import os
@@ -90,12 +91,27 @@ def file_lock(path):
     # Keep the lock file inode stable; the OS releases its lock on process death.
 
 
+_active_operations = ContextVar('active_operations', default=())
+
+
 @contextmanager
-def operational_lock(root):
+def operational_lock(root, *, owner=None):
     root = operational_root(root)
+    held = _active_operations.get()
+    if owner is not None:
+        if not any(pid == os.getpid() and path == root and token is owner
+                   for pid, path, token in held):
+            raise ValueError('Invalid operational lock owner')
+        yield owner
+        return
     root.mkdir(parents=True, exist_ok=True)
     with file_lock(root / '.operation.lock'):
-        yield
+        token = object()
+        context = _active_operations.set((*held, (os.getpid(), root, token)))
+        try:
+            yield token
+        finally:
+            _active_operations.reset(context)
 
 
 def operational_root(value):
