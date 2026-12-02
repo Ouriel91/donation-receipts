@@ -247,6 +247,16 @@ _RECEIPT_TITLE = re.compile(
     re.IGNORECASE | re.MULTILINE,
 )
 
+# Both readers put the serial first, but disagree on the order of the Hebrew
+# words. Normalization reverses each Hebrew word without moving its position.
+_TITLE_SPACE = r"[^\S\r\n\f\v]"
+_NUMBER_FIRST_DONATION_TITLE = re.compile(
+    rf"{_TITLE_SPACE}*([0-9]+){_TITLE_SPACE}+"
+    rf"(?:קבלה{_TITLE_SPACE}+לתרומה|לתרומה{_TITLE_SPACE}+קבלה|"
+    rf"הלבק{_TITLE_SPACE}+המורתל|המורתל{_TITLE_SPACE}+הלבק){_TITLE_SPACE}*"
+)
+_TAX_INVOICE_TITLE = re.compile(r"(?im)^[^\S\n]*tax[^\S\n]+invoice\b")
+
 
 # Complete lines from the observed readers. Horizontal whitespace keeps
 # these fields from taking an identifier from the next line.
@@ -289,16 +299,21 @@ def _observed_receipt_ids(text):
         for match in pattern.finditer(text)}
 
 
-def has_receipt_heading(text):
+def _has_standard_receipt_heading(text):
     cleaned = _IDENTIFIER_MARKS.sub("", text)
     return bool(_RECEIPT_TITLE.search(cleaned) or _observed_receipt_ids(cleaned))
+
+
+def has_receipt_heading(text, excluded=()):
+    return (_has_standard_receipt_heading(text)
+            or bool(_number_first_donation_receipts(_without_full_tax_fields(text), excluded)))
 
 
 def institution_receipt_numbers(text):
     """The slash is meaningful only for a standalone serial in this receipt template."""
     sections = _OTHER_DOCUMENT_HEADING.split(text)
     return {match.group(2) for match in _institution_headers(text)} | {match.group(1) or match.group(2) for section in sections
-            if (_DONATION_RECEIPT_CONTEXT.search(section) or has_receipt_heading(section))
+            if (_DONATION_RECEIPT_CONTEXT.search(section) or _has_standard_receipt_heading(section))
             and _INSTITUTION_LABEL.search(section)
             for match in _INSTITUTION_SERIAL.finditer(section)}
 
@@ -595,6 +610,7 @@ def receipt_numbers_in_text(text: str, excluded: set[str] | None = None) -> set[
     if registration:
         additional_exclusions.add(registration)
     numbers = set(_additional_receipt_numbers(text, additional_exclusions))
+    numbers.update(_number_first_donation_receipts(text, additional_exclusions))
     observed = _observed_receipt_ids(text)
     numbers.update((observed | institution_receipt_numbers(text)) - additional_exclusions)
     numbers.update(
@@ -724,6 +740,18 @@ def _additional_identifier_is_valid(
     )
 
 
+def _number_first_donation_receipts(text, excluded):
+    matches = [(line, match) for page in text.split('\f')
+               if not (_OTHER_DOCUMENT_HEADING.search(page) or _TAX_INVOICE_TITLE.search(page))
+               for line in page.splitlines() if (match := _NUMBER_FIRST_DONATION_TITLE.fullmatch(line))]
+    if not matches:
+        return set()
+    excluded = {*excluded, _find_registration_number_by_explicit_anchor(text), _find_donor_id(text),
+                *_short_tax_values(text)}
+    return {match[1] for line, match in matches
+            if _additional_identifier_is_valid(match[1], line, match.end(1), excluded)}
+
+
 def _additional_receipt_numbers(text: str, excluded: set[str], *, filename=False):
     patterns = (_ADDITIONAL_RECEIPT, _RC_RECEIPT, _RC_RECEIPT_VISUAL)
     if not filename:
@@ -827,8 +855,9 @@ def _full_tax_fields(text: str):
         end = label.end() + len(value)
         wrapped = "\n" in label.group()
         line_start = text.rfind("\n", label.start(), label.end()) + 1 if wrapped else label.end()
-        visual_receipt = wrapped and label.re is not _FULL_TAX_LABEL and (
-            _VISUAL_MARKED_RECEIPT.match(text, line_start)
+        visual_receipt = wrapped and (
+            _NUMBER_FIRST_DONATION_TITLE.fullmatch(text[line_start:].split('\n', 1)[0].rstrip('\r'))
+            or (label.re is not _FULL_TAX_LABEL and _VISUAL_MARKED_RECEIPT.match(text, line_start))
         )
         if (not _additional_identifier_is_valid(value, text, end, set())
                 or (wrapped and _OTHER_NUMBER_LINE.match(text, end)) or visual_receipt):
@@ -959,6 +988,7 @@ def resolve_identifier_evidence(meta: ReceiptMetadata, *sources: str, tax_layout
     receipt_headings = set()
     for text in texts:
         receipt_text = _without_full_tax_fields(text)
+        explicit_receipts.update(_number_first_donation_receipts(receipt_text, receipt_exclusions))
         for pattern in (_RECEIPT_NUM_LABEL, _RECEIPT_NUM_LABEL_REVERSED, _MARKED_DONATION_RECEIPT,
                         _VISUAL_DONATION_RECEIPT, _VISUAL_ORIGINAL_DONATION_RECEIPT,
                         _DASHED_RECEIPT_LABEL, _VISUAL_MARKED_RECEIPT, _COPY_DASHED_RECEIPT):
