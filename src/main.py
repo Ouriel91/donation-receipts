@@ -144,6 +144,11 @@ def main():
     manual_queue = parser.add_mutually_exclusive_group()
     manual_queue.add_argument("--diagnose-review", action="store_true")
     manual_queue.add_argument("--retry-review", action="store_true")
+    manual_queue.add_argument("--resolve-manual-duplicate", nargs=3,
+                              metavar=("REVIEW_ITEM_ID", "OWNER_SHA256", "REVIEW_REASON"),
+                              help="Resolve a queued duplicate (append :duplicate to the review SHA for a same-byte copy)")
+    parser.add_argument("--confirm-logical-duplicate", action="store_true",
+                        help="Confirm that the selected different-byte PDFs are the same donation")
     parser.add_argument("--fresh-extraction", action="store_true")
     parser.add_argument("--manual-decisions", type=Path)
     parser.add_argument("--account", default=None)
@@ -185,6 +190,12 @@ def main():
     selection.add_argument("--preview-identifier", action="append", metavar="SHA256")
     selection.add_argument("--refresh-identifier", action="append", metavar="SHA256")
     args = parser.parse_args()
+    if args.resolve_manual_duplicate or args.confirm_logical_duplicate:
+        if (args.mode != 'manual' or not args.resolve_manual_duplicate
+                or any((args.account, args.dry_run, args.plan, args.delta, args.resume_pending,
+                        args.refresh_base, args.fresh_extraction, args.manual_decisions,
+                        args.exclude_manual, args.restore_manual))):
+            parser.error('Use duplicate resolution by itself with --mode manual and the owner report year')
     if args.discovery_floor is not None and args.mode != 'product-delta' and (args.mode != "sync" or not args.delta):
         parser.error("--discovery-floor requires --mode product-delta or --mode sync --delta")
     if args.mode == 'product' and (args.plan or args.delta):
@@ -271,6 +282,12 @@ def main():
                     import json
                     for row in diagnose_review(scope, args.year):
                         print(json.dumps(row, ensure_ascii=True))
+                elif args.resolve_manual_duplicate:
+                    from src.manual_receipts import resolve_manual_duplicate
+
+                    changed = resolve_manual_duplicate(scope, args.year, *args.resolve_manual_duplicate,
+                                                       confirm_logical=args.confirm_logical_duplicate)
+                    print({'manual_duplicate_resolved': int(changed)})
                 else:
                     print(run_manual(scope, args.year, fresh=args.fresh_extraction,
                                      decisions=args.manual_decisions, retry_review=args.retry_review))

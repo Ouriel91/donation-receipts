@@ -101,6 +101,12 @@ The scoped controls include review snapshot verification, restricted CLI invocat
 
 [Git Guard](../src/private_git_guard.py) checks forbidden private paths and secret patterns, and can audit history. [Hook installation](../scripts/install_private_hooks.py) is explicit, while [CI](../.github/workflows/private-data.yml) checks published changes. Local ignore rules hide account, receipt, report, runtime, token, backup, and log directories. The public source manifest controls launcher integrity, while an installed Production manifest is a separate operator-managed artifact. Review the exact diff and staging area before any authorized publication; keep real donor text out of prompts and reviews.
 
+## Receipt and duplicate review follow-ups
+
+- Preserve PDF page boundaries for invoice filtering and verify how the broader receipt-number scan feeds historical source matching. Add targeted fixtures for donor and short-tax identifier collisions, wrapped full approval labels, competing multipage identifiers, one-digit serials, and numbers that differ only in leading zeros. Strengthen the filename fallback regression to exercise the boundary with text evidence.
+- Make duplicate-resolution option conflicts and integrity errors explicit. Add focused checks for stale evidence, missing review copies on repeat intake, excluded or ambiguous publication owners, wrong report years, already-published copies, and lock contention.
+- Clarify the difference between repeat-submission counts and outstanding review, and surface the workbook refresh step in the resolution output. Evaluate handling for older stored identity metadata, compatible multi-source publications, and an audited reversal before expanding resolution policy.
+
 ## Documentation status and source hierarchy
 
 For operation, use [Getting started](GETTING_STARTED.md), [Operations](OPERATIONS.md), and [Architecture](ARCHITECTURE.md). [README](../README.md) is the entry point. [RUNBOOK](RUNBOOK.md) now indexes the current guides; its previous single-account text is retained in Git history. [PROJECT_CONTEXT](PROJECT_CONTEXT.md) is marked as an early project brief. [Phase 3](PHASE3.md), [product policy](PRODUCT-POLICY.md), and Agent Loop handoffs preserve specifications and version-specific evidence; some describe proposed work or old acceptance states. Resolve any conflict against the current published source and explicit current product policy.

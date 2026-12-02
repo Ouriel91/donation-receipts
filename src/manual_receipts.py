@@ -1,4 +1,5 @@
 """User-private incremental intake for independently obtained PDF receipts."""
+from contextlib import closing
 from dataclasses import asdict
 from datetime import date, datetime, timezone
 import json
@@ -12,10 +13,11 @@ from src.private_runtime import atomic_json, new_bytes, operational_lock, safe_p
 from src.receipt_deduplication import consolidate_receipts, receipt_amount
 from src.pdf_donation_validator import donation_text_evidence
 from src.receipt_metadata_extractor import (IDENTIFIER_REVIEW_NOTES, INSTITUTION_AMOUNT_REVIEW, ReceiptMetadata, _AMOUNT_DATE_TOKEN,
-                                           _AMOUNT_TOTAL, _date_candidates, _PAYMENT_HEADING, _PAYMENT_REPORTING_FIELD, _without_full_tax_fields,
+                                           _AMOUNT_TOTAL, _date_candidates, _PAYMENT_HEADING, _PAYMENT_REPORTING_FIELD,
+                                           _short_tax_values, _without_full_tax_fields,
                                            receipt_amounts_in_text, receipt_numbers_in_text,
                                            has_receipt_heading, institution_receipt_numbers, institution_amount_candidates, extract_metadata)
-from src.sync_state import _refresh_identifiers, digest, donation_date, effective_metadata
+from src.sync_state import SyncError, _refresh_identifiers, digest, donation_date, effective_metadata
 from src.user_scope import annual_report
 
 _RECEIPT = re.compile(r'\b(?:קבל[הת]|הלבק|receipt)\b', re.IGNORECASE)
@@ -37,6 +39,9 @@ _RIVHIT_OTHER_DATE = re.compile(
     r'תאריך[ \t]+(?:הדפסה|הפקה|פ[י]?רעון)|ךיראת[ \t]+(?:הספדה|הקפה|ןוער[י]?פ)'
 )
 _FILENAME_DATE_NOTE = 'תאריך מתוך שם הקובץ'
+
+
+_RESOLVED_DUPLICATE = 'resolved_duplicate'
 
 
 def _rivhit_dates(texts):
@@ -102,7 +107,8 @@ def _inspect(path, raw, year, evidence=None, *, source_name=None):
     tax_conflict = IDENTIFIER_REVIEW_NOTES['tax_report_number'] in notes
     receipt_texts = [_without_full_tax_fields(value) for value in texts]
     has_receipt_label = any(_RECEIPT.search(value) for value in receipt_texts)
-    receipt_heading = any(has_receipt_heading(value) for value in receipt_texts)
+    excluded = {meta.registration_number, meta.donor_id} | _short_tax_values(*texts)
+    receipt_heading = any(has_receipt_heading(value, excluded) for value in receipt_texts)
     dates = _date_candidates(text)
     if meta.full_source_serial and meta.payment_total_verified:
         dates = _rivhit_dates(texts)
@@ -172,6 +178,15 @@ def _source(base, relative):
     if not path.is_relative_to(base):
         raise ValueError('Manual receipt path escaped user scope')
     return path
+
+
+def _manual_reports(reports):
+    for folder in sorted((reports / 'manual').glob('*')):
+        if re.fullmatch(r'[0-9]{4}', folder.name) and 1900 <= int(folder.name) <= 9998:
+            year = int(folder.name)
+            report = annual_report(reports, 'manual', year)
+            if report.is_file():
+                yield year, report
 
 
 def run_manual(scope, year=None, *, fresh=False, decisions=None, retry_review=False, all_affected=False, lock_owner=None):
@@ -249,14 +264,18 @@ def run_manual(scope, year=None, *, fresh=False, decisions=None, retry_review=Fa
                     raise ValueError('Stored manual original is missing or changed')
                 if known['stage'] == 'extracted' and known.get('inbox_submission') != identity:
                     duplicates += 1
-                    duplicate_path = safe_path(review / f'{key}.duplicate.pdf')
-                    _store(duplicate_path, raw)
-                    intake.setdefault('duplicates', {})[key] = {
-                        'stage': 'review', 'reason': 'duplicate_manual_receipt',
-                        'metadata': {'file_name': source.name},
-                        'paths': [duplicate_path.relative_to(base).as_posix()], 'duplicate_of': key,
-                    }
-                    atomic_json(intake_path, intake)
+                    queue = intake.setdefault('duplicates', {})
+                    if key in queue:
+                        _read_review_pdf(base, key, queue[key])
+                    else:
+                        duplicate_path = safe_path(review / f'{key}.duplicate.pdf')
+                        _store(duplicate_path, raw)
+                        queue[key] = {
+                            'stage': 'review', 'reason': 'duplicate_manual_receipt',
+                            'metadata': {'file_name': source.name},
+                            'paths': [duplicate_path.relative_to(base).as_posix()], 'duplicate_of': key,
+                        }
+                        atomic_json(intake_path, intake)
             if _submission_identity(source) != identity or source.read_bytes() != raw:
                 raise ValueError('Manual inbox file changed during intake')
             source.unlink()
@@ -296,10 +315,7 @@ def run_manual(scope, year=None, *, fresh=False, decisions=None, retry_review=Fa
         if all_affected:
             years.update(date.year for entry in catalog['documents'].values()
                          if (date := donation_date(effective_metadata(entry))) is not None)
-            for path in (scope.reports / 'manual').glob('*'):
-                if re.fullmatch(r'[0-9]{4}', path.name) and 1900 <= int(path.name) <= 9998:
-                    if annual_report(scope.reports, 'manual', int(path.name)).is_file():
-                        years.add(int(path.name))
+            years.update(year for year, _ in _manual_reports(scope.reports))
         from collections import Counter
         counts = Counter()
         for tax_year in sorted(years):
@@ -377,7 +393,7 @@ def write_review(wb, receipts_base, documents):
     ws.append(['SHA-256', 'קובץ מקורי', 'מצב בדיקה', 'מסמך', 'SHA-256 של קבלה קיימת'])
     from src.report_layout import _local_pdf_address
     for key, entry in sorted(documents.items()):
-        if entry['stage'] == 'extracted':
+        if entry['stage'] in {'extracted', _RESOLVED_DUPLICATE}:
             continue
         source = _source(receipts_base, entry['paths'][0])
         ws.append([key.split(':', 1)[0], entry['metadata']['file_name'],
@@ -399,6 +415,107 @@ def _read_review_pdf(base, key, entry):
     if digest(raw) != key:
         raise ValueError('Stored manual review PDF changed')
     return path, raw
+
+
+def _duplicate_publication(scope, year, catalog, owner, duplicate, financial_identity):
+    from src.delta_sync import managed_rows
+    from src.manual_exclusion import excluded_publications
+    from src.receipt_deduplication import _identity, _possibly_same
+    from src.sync_workbook import load, metadata
+
+    owners, snapshots = [], {}
+    for report_year, report in _manual_reports(scope.reports):
+        snapshots[report] = digest(report.read_bytes())
+        with closing(load(report)) as workbook:
+            entries, rows = managed_rows(workbook)
+            excluded = excluded_publications(catalog, report_year)
+            for publication, entry in entries.items():
+                documents = entry['documents']
+                if duplicate != owner and duplicate in documents:
+                    raise SyncError('manual_duplicate_published', 'Review PDF already has a publication')
+                if publication in excluded:
+                    continue
+                published = metadata(*rows[publication])
+                if owner in documents or (financial_identity and report_year == year
+                                          and _possibly_same(financial_identity, _identity(published))):
+                    owners.append((report_year, publication, published, owner in documents))
+    if len(owners) != 1 or owners[0][0] != year or not owners[0][3]:
+        raise SyncError('manual_duplicate_owner', 'Select exactly one active indexed MANUAL owner')
+    _, publication, published, _ = owners[0]
+    return publication, published, snapshots
+
+
+def resolve_manual_duplicate(scope, year, review_id, owner_sha, reason, *, confirm_logical=False):
+    """Record a duplicate decision without altering its sources or publication."""
+    from src.receipt_deduplication import _identity
+
+    sha = review_id.removesuffix(':duplicate')
+    same_slot = sha != review_id
+    if (not re.fullmatch('[0-9a-f]{64}', sha) or not re.fullmatch('[0-9a-f]{64}', owner_sha)
+            or (sha == owner_sha) != same_slot or not reason.strip() or not 1900 <= year <= 9998):
+        raise SyncError('manual_duplicate_selection', 'Select the duplicate review item, its owner and a reason')
+    if not same_slot and not confirm_logical:
+        raise SyncError('manual_duplicate_confirmation', 'Confirm a different-byte duplicate explicitly')
+    scope.require()
+    base = safe_path(scope.receipts / 'manual')
+    intake_path = safe_path(scope.runtime / 'manual-intake.json')
+    catalog_path = safe_path(scope.runtime / 'sync-manual.json')
+    with operational_lock(scope.runtime):
+        intake_before, catalog_before = intake_path.read_bytes(), catalog_path.read_bytes()
+        intake, catalog = _state(intake_path), _state(catalog_path)
+        entry = intake.get('duplicates' if same_slot else 'documents', {}).get(sha)
+        accepted = catalog['documents'].get(owner_sha)
+        if (not entry or entry.get('stage') not in {'review', _RESOLVED_DUPLICATE}
+                or entry.get('reason') != 'duplicate_manual_receipt' or entry.get('duplicate_of') != owner_sha
+                or (not same_slot and sha in catalog['documents'])
+                or not accepted or accepted.get('stage') != 'extracted'):
+            raise SyncError('manual_duplicate_selection', 'The review item and accepted source must match')
+        duplicate_path, duplicate_raw = _read_review_pdf(base, sha, entry)
+        owner_path, owner_raw = _read_review_pdf(base, owner_sha, accepted)
+        if (not duplicate_path.is_relative_to(base / 'review') or owner_path.is_relative_to(base / 'review')
+                or (same_slot and duplicate_raw != owner_raw)):
+            raise SyncError('manual_duplicate_source', 'Verify the accepted and duplicate PDF sources')
+
+        owner_meta = effective_metadata(accepted)
+        donated = donation_date(owner_meta)
+        if not donated or donated.year != year:
+            raise SyncError('manual_duplicate_owner', 'Use the accepted receipt’s report year')
+        duplicate_meta = None if same_slot else effective_metadata(entry)
+        financial_identity = _identity(duplicate_meta) if duplicate_meta else None
+        publication, published, snapshots = _duplicate_publication(
+            scope, year, catalog, owner_sha, sha, financial_identity)
+        if accepted.get('logical_id') != publication:
+            raise SyncError('manual_duplicate_owner', 'The accepted source and publication no longer agree')
+        source_identity, published_identity = _identity(owner_meta), _identity(published)
+        if (donation_date(published) != donated or source_identity[3] != published_identity[3]
+                or published_identity[3] is None or any(
+                    source and displayed and source != displayed
+                    for source, displayed in zip(source_identity[:2], published_identity[:2]))):
+            raise SyncError('manual_duplicate_identity', 'The accepted source and published identity conflict')
+        if duplicate_meta:
+            pair = [(duplicate_path, duplicate_meta), (owner_path, owner_meta),
+                    (annual_report(scope.reports, 'manual', year), published)]
+            if (len(consolidate_receipts(pair)) != 1 or any(
+                    note in meta.notes for _, meta in pair
+                    for note in (*IDENTIFIER_REVIEW_NOTES.values(), INSTITUTION_AMOUNT_REVIEW))):
+                raise SyncError('manual_duplicate_identity', 'The sources require one complete compatible identity')
+
+        if (intake_path.read_bytes() != intake_before or catalog_path.read_bytes() != catalog_before
+                or any(digest(path.read_bytes()) != value for path, value in snapshots.items())
+                or duplicate_path.read_bytes() != duplicate_raw or owner_path.read_bytes() != owner_raw):
+            raise SyncError('manual_duplicate_stale', 'Duplicate evidence changed during review')
+        proof = {'review_id': review_id, 'document_sha256': sha, 'owner_sha256': owner_sha,
+                 'owner_publication_id': publication, 'year': year,
+                 'basis': 'byte_identical' if same_slot else 'confirmed_financial_identity'}
+        if entry['stage'] == _RESOLVED_DUPLICATE:
+            if any(entry.get('duplicate_resolution', {}).get(key) != value for key, value in proof.items()):
+                raise SyncError('manual_duplicate_stale', 'The recorded duplicate resolution no longer agrees')
+            return False
+        proof.update(reason=reason.strip(), at=datetime.now(timezone.utc).isoformat())
+        entry['stage'] = _RESOLVED_DUPLICATE
+        entry['duplicate_resolution'] = proof
+        atomic_json(intake_path, intake)
+        return True
 
 
 def diagnose_review(scope, year):

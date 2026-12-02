@@ -68,6 +68,19 @@ Copy-Item -LiteralPath 'C:\path\to\receipt.pdf' -Destination receipts/sample/man
 
 Accepted MANUAL files are stored by the donation year evidenced by the PDF; the standalone MANUAL command publishes the requested report year. If a file belongs to another year, publish that year separately or use ProductDelta, which scans all affected years. Ambiguous date or identity remains for review. A manual file can duplicate an existing Gmail source; matching bytes or verified identity are handled conservatively. Duplicate submissions and protected corrections are not silently discarded. Use the direct CLI's --mode manual --user sample --year 2026 --diagnose-review for controlled review diagnostics. Review decisions, inclusion exclusions, and fresh extraction have dedicated CLI flags; inspect [the manual implementation](../src/manual_receipts.py) and [product policy](PRODUCT-POLICY.md) before applying a correction.
 
+### Retry extraction and resolve confirmed duplicates
+
+The extractor recognizes complete Hebrew donation titles with a number before the two title words, in either supported word order. It handles reversed Hebrew characters and non-breaking spaces while preserving leading zeros and separating receipt numbers from tax confirmations. Use `-Options @('--retry-review')` with the standalone MANUAL action to retry eligible queued PDFs after an extraction update. The retry inspects all eligible items and publishes the requested report year.
+
+Use the MANUAL review sheet to select the duplicate and its accepted original. Run resolution for the accepted original’s report year. For a byte-identical repeat, use the duplicate’s SHA-256 followed by `:duplicate` as the review item ID. For different bytes, use the review PDF’s SHA-256 as the review item ID and add `--confirm-logical-duplicate` after confirming both PDFs describe the same donation.
+
+~~~powershell
+$options = @('--resolve-manual-duplicate', $reviewItemId, $acceptedSha, 'Confirmed duplicate after source review')
+.\scripts\Run-DonationReceipts.ps1 -Action Manual -User $user -Year $reportYear -Options $options
+~~~
+
+The resolution checks both stored PDFs and one active indexed MANUAL publication under the selected user’s operational lock. Different-byte copies also require a complete, compatible financial identity. A successful decision records the reason and source references in the private intake ledger and preserves both PDFs and the accepted publication. The command reports `manual_duplicate_resolved=1` for a new resolution and `0` when an existing resolution is verified again. Refresh each affected MANUAL workbook to clear the item from its review sheet.
+
 ## Registry and Section 46
 
 Registry identity uses the required official public CSV cache. Refresh it separately with the [bootstrap and refresh commands](GETTING_STARTED.md#4-bootstrap-organization-reference-data). Registry sync exits 1 and reports unavailable when it cannot refresh; inspect the local state before a product run. A registry match identifies an organization; it does **not** establish Section 46 approval.
