@@ -6,10 +6,10 @@ from zoneinfo import ZoneInfo
 
 from src.account_config import load_account_config
 from src.combined_report import run_combined
-from src.delta_sync import coverage_intervals, plan_delta, read_state, run_delta
+from src.delta_sync import plan_delta, read_state, run_delta
 from src.manual_receipts import run_manual
 from src.potential_receipts import run_discovery
-from src.private_runtime import operational_lock, safe_path
+from src.private_runtime import atomic_json, operational_lock, safe_path
 from src.sync import run_annual_full
 from src.sync_state import SyncError, digest, provider_retryable, read_run_state, stamp_running_progress, track_run
 from src.user_scope import annual_report, identifier
@@ -74,46 +74,46 @@ def _potential_years(scope, account, floor, now, zone):
     return sorted(years)
 
 
-def _delta_plan(scope, accounts, now, initial_floor):
+def _delta_plan(scope, accounts, now, initial_floor, *, account=None):
     entries, needs_floor = [], []
     requested = None
     if initial_floor is not None:
+        if account is None and len(accounts) > 1:
+            raise SyncError('discovery_account_required', 'Select --account when setting a discovery floor for a multi-account user')
         try:
             requested = datetime.fromisoformat(initial_floor)
             if requested.utcoffset() is None or requested > now or not 1900 <= requested.year <= 9998:
                 raise ValueError
         except (TypeError, ValueError):
             raise SyncError('invalid_discovery_floor', 'Use an ISO 8601 timestamp with timezone at or before the run') from None
-    for account in accounts:
-        config = load_account_config(scope.accounts, account)
+    if account is not None and account not in accounts:
+        raise SyncError('invalid_account', 'Select a configured account')
+    for source in accounts if account is None else [account]:
+        config = load_account_config(scope.accounts, source)
         zone = ZoneInfo(config.operating_timezone if config else 'Asia/Jerusalem')
-        path = safe_path(scope.runtime / f'delta-{account}.json')
-        state = read_state(path, account)
-        intervals = coverage_intervals(state)
-        known = []
-        if state.get('discovery_floor'):
-            saved = datetime.fromisoformat(state['discovery_floor'])
-            if saved.utcoffset() is None or saved > now:
-                raise SyncError('invalid_discovery_floor', 'Restore the saved discovery floor')
-            known.append(saved)
-        if intervals:
-            known.append(datetime.fromtimestamp(min(left for left, _ in intervals), timezone.utc))
-        # A floor for a newly configured account must not narrow an existing
-        # account's coverage. An explicitly earlier start is safe to replay.
-        if requested is not None:
-            known.append(requested)
-        if not known:
+        path = safe_path(scope.runtime / f'delta-{source}.json')
+        state = read_state(path, source)
+        # Annual Full records completed intervals here too. Those intervals
+        # can cover a search window, but they cannot authorize its floor.
+        floor = state.get('discovery_floor')
+        if floor is None and requested is None:
             needs_floor.append(len(entries) + 1)
             entries.append({'account_slot': len(entries) + 1, 'discovery_floor_required': True})
             continue
-        start = min(known)
-        floor = start.isoformat()
-        _, plan = plan_delta(path, account, now, zone.key, set(), initial_floor=floor, reports_dir=scope.reports)
+        try:
+            saved = datetime.fromisoformat(floor) if floor is not None else None
+            if saved is not None and (saved.utcoffset() is None or saved > now):
+                raise ValueError
+        except (TypeError, ValueError):
+            raise SyncError('invalid_discovery_floor', 'Restore the saved discovery floor') from None
+        start = min(saved, requested) if saved is not None and requested is not None else saved or requested
         if not 1900 <= start.astimezone(zone).year <= 9998:
             raise SyncError('invalid_discovery_floor', 'Select a supported discovery year')
+        floor = start.isoformat()
+        _, plan = plan_delta(path, source, now, zone.key, set(), initial_floor=floor, reports_dir=scope.reports)
         entries.append({'account_slot': len(entries) + 1, 'floor': floor, 'primary': plan,
-                        'potential_arrival_years': _potential_years(scope, account, start, now, zone)})
-    return {'user': scope.user, 'account_count': len(accounts), 'accounts': entries,
+                        'potential_arrival_years': _potential_years(scope, source, start, now, zone)})
+    return {'user': scope.user, 'account_count': len(entries), 'accounts': entries,
             'discovery_floor_required': needs_floor, 'known_financial_years': _known_years(scope, accounts),
             'manual_intake': 'inspect_on_execution', 'new_arrivals': 'unknown_without_discovery'}
 
@@ -127,22 +127,25 @@ def run_product(scope, provider_factory, *, year=None, account=None, plan=False,
     now = now or datetime.now(timezone.utc)
     incremental = year is None
     workflow = 'product_delta' if incremental else 'product'
-    run_scope = [] if incremental else [year, account]
+    if incremental and account is not None and initial_floor is None:
+        raise SyncError('discovery_floor_required', 'Account selection requires an explicit --discovery-floor')
+    run_scope = ([account] if account is not None else []) if incremental else [year, account]
     if plan:
-        return {**_delta_plan(scope, _accounts(scope), now, initial_floor), 'status': 'plan_only'}
+        return {**_delta_plan(scope, _accounts(scope), now, initial_floor, account=account), 'status': 'plan_only'}
 
     def ready_plan(accounts):
-        inspected = _delta_plan(scope, accounts, now, initial_floor)
+        inspected = _delta_plan(scope, accounts, now, initial_floor, account=account)
         if inspected['discovery_floor_required']:
             raise SyncError('discovery_floor_required',
-                            'Supply --discovery-floor for accounts without validated coverage')
+                            'Supply --discovery-floor for accounts without a saved discovery floor')
         return inspected
 
     scope.require()
     if incremental:
         ready_plan(_accounts(scope))
     with operational_lock(scope.runtime) as owner:
-        accounts = _accounts(scope, account)
+        all_accounts = _accounts(scope, None if incremental else account)
+        accounts = [account] if incremental and account is not None else all_accounts
         coverage = []
         with track_run(scope.runtime, workflow, run_scope, coverage=coverage) as (stages, _):
             stages['steps'] = {}
@@ -185,13 +188,20 @@ def run_product(scope, provider_factory, *, year=None, account=None, plan=False,
                 persist()
 
             if incremental:
-                inspected = ready_plan(accounts)
+                inspected = ready_plan(all_accounts)
             for index, source in enumerate(accounts, 1):
                 prefix = f'account_{index}'
                 if incremental:
                     entry = inspected['accounts'][index - 1]
                     floor = entry['floor']
                     def primary():
+                        if initial_floor is not None:
+                            path = safe_path(scope.runtime / f'delta-{source}.json')
+                            state = read_state(path, source)
+                            # Keep the authorized floor if discovery is interrupted.
+                            if state.get('discovery_floor') != floor:
+                                state['discovery_floor'] = floor
+                                atomic_json(path, state)
                         result = run_delta(provider=provider_factory(scope.accounts / source, query='has:attachment'),
                                            receipts_dir=scope.receipts, reports_dir=scope.reports,
                                            accounts_dir=scope.accounts, manifest_path=scope.manifest,
@@ -221,7 +231,7 @@ def run_product(scope, provider_factory, *, year=None, account=None, plan=False,
             step('manual', lambda: run_manual(scope, None if incremental else year,
                                               all_affected=incremental, lock_owner=owner),
                  pending_keys=('manual_review',))
-            years = _known_years(scope, accounts) if incremental else [year]
+            years = _known_years(scope, all_accounts) if incremental else [year]
             summary['financial_years'] = years
             for tax_year in years:
                 def combined():

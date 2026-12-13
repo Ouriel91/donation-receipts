@@ -18,8 +18,9 @@ if ($Action -eq 'Product' -and -not $PSBoundParameters.ContainsKey('Year')) {
     throw 'Product requires an explicit -Year'
 }
 if ($Action -eq 'ProductDelta' -and ($PSBoundParameters.ContainsKey('Year') -or
-        $PSBoundParameters.ContainsKey('Account') -or $Options.Count -or $ResumePending -or $RefreshBase -or $Mailbox)) {
-    throw 'ProductDelta accepts -User, -Plan and -DiscoveryFloor'
+        ($PSBoundParameters.ContainsKey('Account') -and -not $DiscoveryFloor) -or
+        $Options.Count -or $ResumePending -or $RefreshBase -or $Mailbox)) {
+    throw 'ProductDelta accepts -User, -Plan and -DiscoveryFloor with optional -Account'
 }
 if (($Plan -or $DiscoveryFloor) -and $Action -ne 'ProductDelta') {
     throw '-Plan and -DiscoveryFloor are ProductDelta options; standalone workflows retain -Options'
@@ -52,7 +53,10 @@ switch ($Action) {
     Manual           { $cli += @('--mode', 'manual', '--year', "$Year") }
     Combined         { $cli += @('--mode', 'combined', '--year', "$Year") }
     Product          { $cli += @('--mode', 'product', '--year', "$Year") }
-    ProductDelta     { $cli += @('--mode', 'product-delta') }
+    ProductDelta     {
+        $cli += @('--mode', 'product-delta')
+        if ($PSBoundParameters.ContainsKey('Account')) { $cli += @('--account', $Account) }
+    }
     Review           { $cli += @('--mode', 'identifier-review') + $source }
 }
 if ($ResumePending) { $cli += '--resume-pending' }
