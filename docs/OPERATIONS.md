@@ -16,16 +16,16 @@ The direct CLI also supports selecting one account for annual Product:
 .\.venv\Scripts\python.exe -m src.main --mode product --user sample --account primary --year 2026
 ~~~
 
-ProductDelta has no year or account argument. It plans all configured accounts and routes verified donation dates into affected years, including earlier years:
+Routine ProductDelta plans all configured accounts and routes verified donation dates into affected years, including earlier years.
 
 ~~~powershell
 .\scripts\Run-DonationReceipts.ps1 -Action ProductDelta -User sample -Plan
 .\scripts\Run-DonationReceipts.ps1 -Action ProductDelta -User sample
 ~~~
 
-If Plan lists `discovery_floor_required`, choose an authorized ISO 8601 timestamp with an offset and use `-DiscoveryFloor` on the first execution. Plan reads local state and execution revalidates under a per-user lock. [First-run instructions](GETTING_STARTED.md#incremental-first)
+If Plan lists `discovery_floor_required`, initialize each affected account with `-Account` and an authorized `-DiscoveryFloor`. These options also authorize an explicit earlier backfill for one account. Plan reads local state. Execution revalidates under a per-user lock. [Account initialization instructions](GETTING_STARTED.md#incremental-first)
 
-PRIMARY coverage is maintained per account and query scope as completed, bounded intervals. A completed annual Full can contribute only its actual durable discovery interval. A manifest entry, report timestamp, or previous exit code does not prove arbitrary mailbox coverage. ProductDelta replays overlap, keeps pending work in private queues, and cannot guarantee discovery of a message delayed by Gmail search indexing. Run periodic annual Product checks as an additional safety net.
+PRIMARY coverage is maintained per account and query scope as completed, bounded intervals. A completed annual Full contributes its actual durable discovery interval. The saved per-account floor defines routine discovery scope. A manifest entry, report timestamp, or previous exit code does not prove arbitrary mailbox coverage. ProductDelta replays overlap, keeps pending work in private queues, and cannot guarantee discovery of a message delayed by Gmail search indexing. Run periodic annual Product checks as an additional safety net.
 
 | Status or exit | Operator meaning |
 | --- | --- |
@@ -93,7 +93,7 @@ Section 46 status is based on separate private, source-bound official evidence a
 
 Use Windows PowerShell with the Windows ScheduledTasks module, from the checkout root and under the Windows account that will run the task. First complete a successful interactive ProductDelta run for the selected user, with a floor if needed, and authorize every configured mailbox. Then confirm an ordinary ProductDelta run works without a floor. Use the same runtime and registry roots for interactive and scheduled runs.
 
-The scheduled launcher cannot supply a discovery floor. After adding a mailbox, run ProductDelta interactively before the next trigger to authorize it and establish coverage where needed. The task runs only while its configured Windows account is signed in. StartWhenAvailable permits a delayed start for an eligible missed trigger. Check the next run time and logs after a missed run. [Microsoft task logon types](https://learn.microsoft.com/en-us/windows/win32/taskschd/principal-logontype) · [Microsoft StartWhenAvailable reference](https://learn.microsoft.com/en-us/windows/win32/taskschd/tasksettings-startwhenavailable)
+The scheduled launcher uses saved discovery floors. After adding a mailbox, initialize that account interactively with `-Account` and `-DiscoveryFloor` before the next trigger. The task runs only while its configured Windows account is signed in. StartWhenAvailable permits a delayed start for an eligible missed trigger. Check the next run time and logs after a missed run. [Microsoft task logon types](https://learn.microsoft.com/en-us/windows/win32/taskschd/principal-logontype) · [Microsoft StartWhenAvailable reference](https://learn.microsoft.com/en-us/windows/win32/taskschd/tasksettings-startwhenavailable)
 
 ### Prepare and inspect the definition
 
@@ -229,7 +229,8 @@ Close Excel and stop overlapping writers before backup or restoration. Product, 
 | Source manifest mismatch | Inspect checkout changes against the published manifest. Use a clean public checkout; do not change manifest hashes to suppress the warning. |
 | User/account setup incomplete | Check the user marker, account mailbox binding, and ownership record. Do not reuse a mailbox under a different owner. |
 | OAuth or Gmail profile mismatch | Check the configured mailbox, OAuth client, and authorized Google account locally. A dry run still accesses Gmail. |
-| discovery_floor_required | Inspect Plan and choose the earliest intended date with a timezone offset. A new account's floor does not narrow existing account coverage. |
+| discovery_floor_required | Inspect Plan and initialize the affected account with an authorized timestamp with a timezone offset. Each account keeps its own discovery floor. |
+| discovery_account_required | Select `-Account` when supplying `-DiscoveryFloor` for a user with multiple accounts. |
 | partial or durable pending | Read the JSON stage summary and private logs. Correct provider access or review pending documents, then rerun; completed stages remain durable. |
 | COMBINED pending | Verify every previously consumed source workbook and bound PDF is available and consistent. The publisher preserves the previous COMBINED file when required evidence is unavailable. |
 | Workbook open or changed concurrently | Close Excel and other writers, preserve a backup, then retry. Do not overwrite the canonical workbook manually. |

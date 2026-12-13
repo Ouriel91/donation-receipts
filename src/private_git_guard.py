@@ -125,6 +125,13 @@ REVIEWED_SYNTHETIC_SOURCES.update({
     'tests/test_number_first_donation_title.py': {'161a0cf9e6c3e33149470fbaa248d1b4bd410e5e6e8b67455cabe18d055a4fda'},
 })
 
+
+# Exact ProductDelta coverage fixtures use synthetic queue descriptors and report state.
+REVIEWED_SYNTHETIC_SOURCES.update({
+    'tests/test_product_coordination.py': REVIEWED_SYNTHETIC_SOURCES.get('tests/test_product_coordination.py', set()) | {'e46d9550eb59b6b5158853c232e4111f24a27704e413b703d185be4095d860f4'},
+    'tests/test_product_discovery_floor.py': REVIEWED_SYNTHETIC_SOURCES.get('tests/test_product_discovery_floor.py', set()) | {'39005754ba343523ea07cff5e3ed8eb50d13eebadc2fa18cf47491435013d633'},
+})
+
 SANITIZED_TEXT = {'agent_loop/tasks/organization_cache.md': {'2eee4b737c6d8fcc6ad6bcc63466db342073468bac3e464aea3a182350baa5cd', 'a9120984e74b4fbade540d3127aaa6441f9877be7ebee3a3cdf1cbeabf79392d', 'b8d2a677655a1fc3e05ef36fa70ade8cd2c7371cd6b998ad0dfdd8f0b3ca8c6c'}, 'agent_loop/tasks/official_registry.md': {'f984b37df9462111d6f563b6cb3dae23e4d546fec181193cbe99ee558b5c9489'}, 'agent_loop/acceptance_ids.json': {'ecd82f5016ec4b60a80c4247a01bc14b325e38d30ae0419a39d03939c82d5e7b'}, 'docs/AGENT_LOOP_PRODUCT.md': {'bc165a585d87602ecd88ea7334ae2c74525e66fec89aaefe7d4aea8e8ecde132'}, 'docs/OFFLINE_ORGANIZATION_ENRICHMENT.md': {'557e532a51dc78a8b37081f94b731a75c2ebd34b45a1696f3ca7a94ea02e1545'}}
 SANITIZED_TEXT.update({'docs/PHASE4.md': {'9f7d72a739cff94cb67e0b20fb73a606b57eee9c2c444b4529ab6118abd761ed'}})
 PRIVATE_KEYS = frozenset(bytes.fromhex('6f7267616e697a6174696f6e73 7461785f65766964656e6365 617070726f76616c5f706572696f6473 64656e69616c5f706572696f6473 7265676973747279 7265636f726473 71756172616e74696e65 6f6666696369616c5f6e616d65 726567697374726174696f6e5f6e756d626572 7461785f66696c655f6e756d626572 65766964656e63655f736861323536 6163636573735f746f6b656e 726566726573685f746f6b656e 636c69656e745f736563726574 707269766174655f6b6579 646f6e6f725f6e616d65 646f6e6f725f6964'.replace(' ', '20')).decode('ascii').split())

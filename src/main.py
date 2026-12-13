@@ -165,7 +165,7 @@ def main():
                         help="Move the existing potential receipts workbook locally")
     parser.add_argument("--delta", action="store_true", help="Checkpoint-based incremental discovery and publication")
     parser.add_argument("--plan", action="store_true", help="Read private discovery plans and pending counts without network or writes")
-    parser.add_argument("--discovery-floor", help="Initial attachment discovery floor (ISO timestamp with timezone)")
+    parser.add_argument("--discovery-floor", help="Attachment discovery floor (ISO timestamp with timezone). In ProductDelta, select --account if multiple accounts are configured.")
     parser.add_argument("--allowed-years", nargs="+", type=int, help="Sync only: authorized report years (default: requested year); checked before API/report writes")
     parser.add_argument("--resume-pending", action="store_true", help="Full or annual sync: reuse persisted source data without Gmail access")
     parser.add_argument("--refresh-base", action="store_true", help="Full resume only: build a fresh private base from current canonical and validated saved sources")
@@ -231,16 +231,16 @@ def main():
         from src.product import ProductFailure, run_product
         from src.sync_state import SyncError
 
-        if args.year is not None or any(getattr(args, flag) for flag in (
-                'account', 'mailbox', 'dry_run', 'query', 'reprocess', 'relocate_report',
+        if (args.account is not None and args.discovery_floor is None) or args.year is not None or any(getattr(args, flag) for flag in (
+                'mailbox', 'dry_run', 'query', 'reprocess', 'relocate_report',
                 'delta', 'resume_pending', 'refresh_base', 'allowed_years', 'diagnose_review',
                 'retry_review', 'fresh_extraction', 'manual_decisions', 'approve_identifier',
                 'clear_manual_tax', 'exclude_manual', 'restore_manual', 'approve_amount',
                 'approve_section46', 'revoke_amount', 'revoke_section46', 'approve_oc_pair',
                 'revoke_oc_pair', 'preview_identifier', 'refresh_identifier')):
-            parser.error('ProductDelta accepts --user, --plan and --discovery-floor')
+            parser.error('ProductDelta accepts --user, --plan and --discovery-floor with optional --account')
         try:
-            summary = run_product(scope, GmailProvider, plan=args.plan, initial_floor=args.discovery_floor)
+            summary = run_product(scope, GmailProvider, account=args.account, plan=args.plan, initial_floor=args.discovery_floor)
         except ProductFailure as exc:
             print(json.dumps(exc.summary, ensure_ascii=True))
             sys.exit(1)
@@ -251,7 +251,9 @@ def main():
             summary = {'user': scope.user, 'status': 'failed',
                        'reason': exc.code if isinstance(exc, SyncError) else type(exc).__name__}
             if summary['reason'] == 'discovery_floor_required':
-                summary['action'] = 'Supply --discovery-floor as an ISO 8601 timestamp with timezone'
+                summary['action'] = 'Supply --discovery-floor as an ISO 8601 timestamp with timezone and select --account if multiple accounts are configured'
+            elif summary['reason'] == 'discovery_account_required':
+                summary['action'] = 'Select --account when supplying --discovery-floor'
             print(json.dumps(summary, ensure_ascii=True))
             sys.exit(1)
         print(json.dumps(summary, ensure_ascii=True))

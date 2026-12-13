@@ -86,24 +86,24 @@ Choose Annual Product if you want to assemble and review reports for a specific 
 
 The launcher processes all configured accounts. Its `-Account` parameter has no effect for Annual Product. To select one account for the Gmail stages, use the direct CLI. The MANUAL and COMBINED stages still run at user scope for the requested year. [Annual and incremental runs](OPERATIONS.md#annual-and-incremental-runs)
 
-If you later start ProductDelta, inspect its plan. A completed annual run contributes only its durable discovery interval. Review that interval against the dates you intend to cover and widen the starting boundary if needed.
+If you later start ProductDelta, inspect its plan. A completed annual run contributes durable coverage evidence. ProductDelta uses a separately saved discovery floor for each account.
 
 ### Incremental first
 
-ProductDelta Plan Only inspects local checkpoints and pending work. It does not authenticate to Gmail, extract PDFs, take the user lock, or write files. A missing discovery floor means no trustworthy starting coverage was found for one or more accounts.
+ProductDelta Plan Only reads local checkpoints and pending work without Gmail access or writes. A slot in `discovery_floor_required` needs explicit authorization of its starting date, even when an annual run recorded coverage.
 
 ~~~powershell
 .\scripts\Run-DonationReceipts.ps1 -Action ProductDelta -User sample -Plan
 ~~~
 
-Review the account slots, proposed arrival years, and missing-floor status. Plan omits mailbox names and addresses. If a floor is needed, choose the earliest date you intend to cover. Use an ISO 8601 timestamp with a timezone offset, no later than the run time. The two commands show how to preview the proposed floor and then start the first live run.
+Review the account slots and proposed arrival years. Use the account identifier you configured in step 2, such as `primary` or `second`. Choose the earliest authorized arrival date for that account as an ISO 8601 timestamp with a timezone offset, at or before the run time. Preview the selected account first, then repeat the command without `-Plan` to authorize the floor and start live discovery.
 
 ~~~powershell
-.\scripts\Run-DonationReceipts.ps1 -Action ProductDelta -User sample -Plan -DiscoveryFloor '2026-01-01T00:00:00+02:00'
-.\scripts\Run-DonationReceipts.ps1 -Action ProductDelta -User sample -DiscoveryFloor '2026-01-01T00:00:00+02:00'
+.\scripts\Run-DonationReceipts.ps1 -Action ProductDelta -User sample -Account primary -Plan -DiscoveryFloor '2026-01-01T00:00:00+02:00'
+.\scripts\Run-DonationReceipts.ps1 -Action ProductDelta -User sample -Account primary -DiscoveryFloor '2026-01-01T00:00:00+02:00'
 ~~~
 
-The floor establishes first-use or widened replay coverage. Once every account has coverage, omit it for ordinary recurring runs.
+Repeat for each account with a missing floor, including newly added accounts. Explicit earlier backfill uses the same commands with an earlier authorized date. The earlier authorization survives interruption, and a later date preserves the existing floor. A single-account user may omit `-Account` when setting a floor. Once every account has a saved floor, omit both options for ordinary manual and scheduled runs.
 
 ~~~powershell
 .\scripts\Run-DonationReceipts.ps1 -Action ProductDelta -User sample

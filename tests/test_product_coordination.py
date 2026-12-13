@@ -96,6 +96,9 @@ def test_annual_then_delta_multiyear_cross_source_and_no_change(setup_product, f
     secondary = mailboxes[first.account('second')] = {}
     annual = product.run_product(first, factory, year=2025, now=dt('2025-12-31T10:00:00'))
     assert annual['status'] == 'success' and annual['financial_years'] == [2025]
+    for account in ('primary', 'second'):
+        product.run_product(first, factory, now=dt('2026-01-01'), account=account,
+                            initial_floor='2025-12-01T00:00:00+00:00')
     other_before = financial(other)
     primary.update(jan=(dt('2026-01-01T09:00:00'), january),
                    historical=(dt('2026-01-01T10:00:00'), history),
@@ -216,20 +219,22 @@ def test_cli_requires_explicit_user_and_rejects_delta_year(tmp_path, monkeypatch
 
 
 def test_floor_for_new_account_does_not_skip_established_account_gap(setup_product):
-    from src.delta_sync import record_full_discovery
-
     base, factory, _ = setup_product
     user = register(base, 'first')
-    with operational_lock(user.runtime):
-        record_full_discovery(user.runtime, 'primary', int(dt('2025-12-01').timestamp()),
-                              int(dt('2025-12-25').timestamp()), [])
+    product.run_product(user, factory, now=dt('2025-12-24T23:59:59'),
+                        initial_floor='2025-12-01T00:00:00+00:00')
     user.configure('second', 'second@example.test')
-    result = product.run_product(user, factory, plan=True, now=dt('2026-01-10'),
-                                 initial_floor='2026-01-02T00:00:00+00:00')
-    first, added = result['accounts']
-    assert first['primary']['search_start'].startswith('2025-12-22')
-    assert added['primary']['search_start'].startswith('2026-01-02')
+    now = dt('2026-01-10')
+    floor = '2026-01-02T00:00:00+00:00'
+    result = product.run_product(user, factory, plan=True, now=now,
+                                 account='second', initial_floor=floor)
+    assert result['accounts'][0]['primary']['search_start'] == floor
     assert not (user.runtime / 'delta-second.json').exists()
+
+    product.run_product(user, factory, now=now, account='second', initial_floor=floor)
+    first, added = product.run_product(user, factory, plan=True, now=now)['accounts']
+    assert first['primary']['search_start'].startswith('2025-12-22')
+    assert added['floor'] == floor
 
 
 def test_windows_candidate_manifest_and_preparation_contract():
@@ -241,7 +246,8 @@ def test_windows_candidate_manifest_and_preparation_contract():
     assert 'scripts/Register-DonationReceiptsDelta.ps1' in manifest
     assert all(sha256((root / path).read_bytes()).hexdigest() == expected for path, expected in manifest.items())
     launch = (root / 'scripts/Run-DonationReceipts.ps1').read_text()
-    assert "ProductDelta     { $cli += @('--mode', 'product-delta') }" in launch
+    assert "ProductDelta     {\n        $cli += @('--mode', 'product-delta')" in launch
+    assert "if ($PSBoundParameters.ContainsKey('Account')) { $cli += @('--account', $Account) }" in launch
     assert 'Product requires an explicit -Year' in launch
     assert 'exit $LASTEXITCODE' in launch
     prepare = (root / 'scripts/Register-DonationReceiptsDelta.ps1').read_text()

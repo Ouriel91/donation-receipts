@@ -9,11 +9,11 @@ Run these from the isolated or operator-approved project checkout with its pinne
 ```powershell
 .\scripts\Run-DonationReceipts.ps1 -Action Product -User <user> -Year <year>
 .\scripts\Run-DonationReceipts.ps1 -Action ProductDelta -User <user> -Plan
-.\scripts\Run-DonationReceipts.ps1 -Action ProductDelta -User <user> -DiscoveryFloor '<ISO-8601-with-offset>'
+.\scripts\Run-DonationReceipts.ps1 -Action ProductDelta -User <user> -Account <account> -DiscoveryFloor '<ISO-8601-with-offset>'
 .\scripts\Run-DonationReceipts.ps1 -Action ProductDelta -User <user>
 ```
 
-Equivalent CLI commands use `python -B -m src.main --mode product --user <user> --year <year>` and `python -B -m src.main --mode product-delta --user <user> [--plan] [--discovery-floor <ISO-8601-with-offset>]`. ProductDelta accepts neither a tax year nor an account. If Plan identifies an account without coverage, select the earliest intended, authorized date for that account or group of accounts and pass the floor explicitly. A later floor cannot narrow established account coverage. An earlier explicit floor widens replay for the selected accounts. Review all proposed arrival-year scopes. Review discovery results after execution. Plan uses local state only.
+Equivalent CLI commands use `python -B -m src.main --mode product --user <user> --year <year>` and `python -B -m src.main --mode product-delta --user <user> [--plan] [--discovery-floor <ISO-8601-with-offset>]`. Add `--account <account>` with `--discovery-floor` to initialize a specific account or authorize earlier backfill. Account selection is required when supplying a floor for a user with multiple accounts. Routine ProductDelta uses each account's saved floor. Plan reads local state. [Account initialization instructions](GETTING_STARTED.md#incremental-first)
 
 | Exit | Meaning |
 |---:|---|

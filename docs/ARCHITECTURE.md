@@ -84,7 +84,7 @@ flowchart LR
     Save --> Local
 ~~~
 
-ProductDelta plans account-specific work from completed, bounded discovery intervals and pending queues. On first use, it refuses execution without a trustworthy prior boundary or an explicit ISO timestamp with timezone. The selected floor defines the beginning of intended attachment discovery; it is an operator decision, not proof of older coverage. An explicit earlier floor can widen replay; it does not shrink established coverage for an account.
+ProductDelta plans account-specific work from each saved discovery floor, completed discovery intervals, and pending queues. An account without a saved floor needs an explicit ISO timestamp with a timezone offset. Annual Full contributes completed intervals as evidence. The operator authorizes an earlier replay by supplying an earlier floor for the selected account.
 
 PRIMARY persists completed half-open time intervals for the same account and query scope. A Full run can contribute only the actual bounded interval whose work is durable. Disjoint historical searches do not silently fill a gap. Messages outside the replay overlap remain pending when details or documents are unavailable. POTENTIAL has its own per-account, per-arrival-year checkpoint and candidate queue. Its workbook can be restored or rebuilt from validated private state without pretending that an absent workbook proves coverage.
 
