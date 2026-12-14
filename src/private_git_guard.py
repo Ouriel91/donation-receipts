@@ -132,6 +132,22 @@ REVIEWED_SYNTHETIC_SOURCES.update({
     'tests/test_product_discovery_floor.py': REVIEWED_SYNTHETIC_SOURCES.get('tests/test_product_discovery_floor.py', set()) | {'39005754ba343523ea07cff5e3ed8eb50d13eebadc2fa18cf47491435013d633'},
 })
 
+# Numbered donation payment template. Review covers the exact blobs at these paths.
+REVIEWED_SYNTHETIC_SOURCES.update({
+    # Shared Delta publication state uses schema keys and reason codes.
+    'src/delta_sync.py': REVIEWED_SYNTHETIC_SOURCES['src/delta_sync.py'] | {'3d627640f67c08078427677801d6d8bff760ba540873d1aba096c4b0dd6d15cf'},
+    # MANUAL review handles schema labels and reads document values at runtime.
+    'src/manual_receipts.py': REVIEWED_SYNTHETIC_SOURCES['src/manual_receipts.py'] | {'f02aeea75a89634d9fbec94bdce8fd2583633dd9400e7aa322ae16bfe9a3c702'},
+    # Extractor field declarations and labels describe receipt metadata.
+    'src/receipt_metadata_extractor.py': REVIEWED_SYNTHETIC_SOURCES['src/receipt_metadata_extractor.py'] | {'3a9ed6cb5060b2a4340f3ccd23e37a9d51db717ec0a5ad177730a94e59ed4b0f'},
+    # Report column definitions and extraction arguments use schema keys.
+    'src/receipt_summary.py': REVIEWED_SYNTHETIC_SOURCES['src/receipt_summary.py'] | {'b6ead8d009d109b7f0523abde9a3df10ffd7a1c5f7adfb092426fba6744fa181'},
+    # The local queue uses metadata field names and verifies PDFs at runtime.
+    'src/sync_state.py': REVIEWED_SYNTHETIC_SOURCES['src/sync_state.py'] | {'419b6dac877821ee63c9a8c55893209eef5c26c75a19e5ae71e7c5df323bd83b'},
+    # Generated PDFs, identifiers, and mailbox addresses are synthetic fixtures.
+    'tests/test_donation_payment_layout.py': {'ecee6e462a7d2bb334179fd971d3c4ae98e9fc205620ae7a98b3d44fe2b1495d'},
+})
+
 SANITIZED_TEXT = {'agent_loop/tasks/organization_cache.md': {'2eee4b737c6d8fcc6ad6bcc63466db342073468bac3e464aea3a182350baa5cd', 'a9120984e74b4fbade540d3127aaa6441f9877be7ebee3a3cdf1cbeabf79392d', 'b8d2a677655a1fc3e05ef36fa70ade8cd2c7371cd6b998ad0dfdd8f0b3ca8c6c'}, 'agent_loop/tasks/official_registry.md': {'f984b37df9462111d6f563b6cb3dae23e4d546fec181193cbe99ee558b5c9489'}, 'agent_loop/acceptance_ids.json': {'ecd82f5016ec4b60a80c4247a01bc14b325e38d30ae0419a39d03939c82d5e7b'}, 'docs/AGENT_LOOP_PRODUCT.md': {'bc165a585d87602ecd88ea7334ae2c74525e66fec89aaefe7d4aea8e8ecde132'}, 'docs/OFFLINE_ORGANIZATION_ENRICHMENT.md': {'557e532a51dc78a8b37081f94b731a75c2ebd34b45a1696f3ca7a94ea02e1545'}}
 SANITIZED_TEXT.update({'docs/PHASE4.md': {'9f7d72a739cff94cb67e0b20fb73a606b57eee9c2c444b4529ab6118abd761ed'}})
 PRIVATE_KEYS = frozenset(bytes.fromhex('6f7267616e697a6174696f6e73 7461785f65766964656e6365 617070726f76616c5f706572696f6473 64656e69616c5f706572696f6473 7265676973747279 7265636f726473 71756172616e74696e65 6f6666696369616c5f6e616d65 726567697374726174696f6e5f6e756d626572 7461785f66696c655f6e756d626572 65766964656e63655f736861323536 6163636573735f746f6b656e 726566726573685f746f6b656e 636c69656e745f736563726574 707269766174655f6b6579 646f6e6f725f6e616d65 646f6e6f725f6964'.replace(' ', '20')).decode('ascii').split())

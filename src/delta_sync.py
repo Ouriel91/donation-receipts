@@ -631,6 +631,7 @@ def publish_pending(state, state_path, receipts_dir, reports_dir, root, config, 
                                                    and state['documents'][doc].get('identity_status') == 'official_registry')
                                                    else 'published_recheck', section46_status=status)
                     state['documents'][doc].pop('reason', None)
+                    state['documents'][doc].pop('publication_pending', None)
                     state['documents'][doc].pop('recheck_deferred_reason', None)
             atomic_json(state_path, state)
         if live:
@@ -959,6 +960,7 @@ def _publish_scoped_delta(state, state_path, receipts_dir, reports_dir, accounts
                         else 'published_recheck', logical_id=saved.get('logical_id'),
                         section46_status=status)
             item.pop('reason', None)
+            item.pop('publication_pending', None)
         elif saved.get('publication_pending'):
             reason = saved['publication_pending']
             item.update(stage='review_deferred_year' if reason == 'deferred_tax_year' else 'review', reason=reason)

@@ -963,7 +963,7 @@ IDENTIFIER_REVIEW_NOTES = {
 }
 
 
-def resolve_identifier_evidence(meta: ReceiptMetadata, *sources: str, tax_layout=()) -> None:
+def resolve_identifier_evidence(meta: ReceiptMetadata, *sources: str, tax_layout=(), payment_layout=None) -> None:
     """Use adjacent labelled values and flag conflicts within the same field."""
     texts = tuple(dict.fromkeys(
         _IDENTIFIER_MARKS.sub("", text).replace("\r\n", "\n").replace("\r", "\n")
@@ -983,8 +983,13 @@ def resolve_identifier_evidence(meta: ReceiptMetadata, *sources: str, tax_layout
     institution_serials = {match.group(1) for text in texts for match in _institution_headers(text)}
     if institution_serials:
         meta.full_source_serial = next(iter(institution_serials)) if len(institution_serials) == 1 else ''
+        payment_layout = None
     receipt_exclusions = excluded | _short_tax_values(*texts)
     explicit_receipts = observed - receipt_exclusions
+    if payment_layout is not None:
+        payment_ids, payment_amount = payment_layout
+        explicit_receipts.update(value for value in payment_ids
+                                 if _valid_receipt_number(value, receipt_exclusions))
     receipt_headings = set()
     for text in texts:
         receipt_text = _without_full_tax_fields(text)
@@ -1075,7 +1080,20 @@ def resolve_identifier_evidence(meta: ReceiptMetadata, *sources: str, tax_layout
             meta.amount = ""
             if INSTITUTION_AMOUNT_REVIEW not in notes:
                 notes.append(INSTITUTION_AMOUNT_REVIEW)
-    if not institution_serials:
+    if payment_layout is not None:
+        other_totals = set().union(*(table_payment_totals(text) for text in texts))
+        meta.payment_total_verified = (len(payment_ids) == 1
+                                       and receipt_candidates == payment_ids and payment_amount is not None
+                                       and other_totals <= {payment_amount} and TABLE_AMOUNT_CONFLICT not in notes
+                                       and IDENTIFIER_REVIEW_NOTES['receipt_number'] not in notes)
+        if meta.payment_total_verified:
+            meta.amount = format(payment_amount, 'f')
+        else:
+            meta.amount = ''
+            meta.extraction_status = STATUS_NEEDS_REVIEW
+            if TABLE_AMOUNT_CONFLICT not in notes:
+                notes.append(TABLE_AMOUNT_CONFLICT)
+    elif not institution_serials:
         table_totals = set().union(*(table_payment_totals(text) for text in texts))
         if len(table_totals) == 1 and TABLE_AMOUNT_CONFLICT not in notes:
             meta.amount = format(next(iter(table_totals)), 'f')
