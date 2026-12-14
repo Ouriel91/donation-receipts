@@ -97,9 +97,6 @@ def _inspect(path, raw, year, evidence=None, *, source_name=None):
     if document_reason and evidence is None:
         return empty, document_reason
     meta = receipt_summary._extract_row(path, 'manual', None, year, source_name=source_name)
-    if path.read_bytes() != raw:
-        raise ValueError('Manual source changed during intake')
-
     # The extractor distinguishes conflicts within receipt and tax fields.
     # Broad historical scope scans are diagnostic, not single-receipt proof.
     notes = set(meta.notes.split('; '))
@@ -107,6 +104,11 @@ def _inspect(path, raw, year, evidence=None, *, source_name=None):
     tax_conflict = IDENTIFIER_REVIEW_NOTES['tax_report_number'] in notes
     receipt_texts = [_without_full_tax_fields(value) for value in texts]
     has_receipt_label = any(_RECEIPT.search(value) for value in receipt_texts)
+    if not has_receipt_label and meta.receipt_number:
+        payment_layout = receipt_summary._numbered_payment_evidence(path, receipt_texts)
+        has_receipt_label = payment_layout is not None and payment_layout[0] == {meta.receipt_number}
+    if path.read_bytes() != raw:
+        raise ValueError('Manual source changed during intake')
     excluded = {meta.registration_number, meta.donor_id} | _short_tax_values(*texts)
     receipt_heading = any(has_receipt_heading(value, excluded) for value in receipt_texts)
     dates = _date_candidates(text)

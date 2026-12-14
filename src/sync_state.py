@@ -497,12 +497,56 @@ def stage_table_amount_candidate(entry, fresh, source, sha):
     return 'table_amount_candidate' in entry
 
 
+def _pending_payment_layout(item):
+    metadata = item.get('metadata')
+    return (bool(metadata) and item.get('stage') in (None, 'review')
+            and 'invalid_donation_amount' in (item.get('publication_pending'), item.get('reason'))
+            and not any(item.get(field) for field in ('logical_id', 'historical_review_ids', 'review_decision',
+                                                     'verified_identifier_updates'))
+            and not any(field in item for field in ('donation_amount_override', 'donation_date_override'))
+            and not metadata.get('receipt_number') and not metadata.get('amount'))
+
+
+def _verified_payment_recovery(item, fresh, source, sha):
+    from src.donation_payment_layout import RECEIPT_NUMBER
+    from src.receipt_deduplication import receipt_amount
+
+    old = effective_metadata(item)
+    return (fresh.payment_total_verified and receipt_amount(fresh.amount) is not None and not fresh.full_source_serial
+            and RECEIPT_NUMBER.fullmatch(fresh.receipt_number) is not None
+            and bool(old.registration_number) and old.registration_number == fresh.registration_number
+            and old.receipt_date == fresh.receipt_date
+            and not any(note in fresh.notes for note in IDENTIFIER_REVIEW_NOTES.values())
+            and digest(source.read_bytes()) == sha)
+
+
+def _apply_payment_recoveries(documents, candidates):
+    if not candidates:
+        return
+    from src.receipt_deduplication import _identity, _possibly_same
+
+    identities = {sha: _identity(candidates.get(sha) or effective_metadata(item))
+                  for sha, item in documents.items() if 'metadata' in item}
+    for sha, fresh in candidates.items():
+        proposed = identities[sha]
+        # Compare every proposed identity before accepting any of them.
+        if not any(other != sha and identity != proposed and _possibly_same(proposed, identity)
+                   for other, identity in identities.items()):
+            documents[sha]['metadata'].update(receipt_number=fresh.receipt_number, amount=fresh.amount,
+                                               payment_total_verified=True)
+
+
 def stage_saved_table_amounts(state, receipts_dir, account, config, years):
-    """One local retry per parser revision; no download, decision or publication."""
+    """Refresh verified saved PDFs without downloading or publishing."""
+    candidates = {}
     for sha, item in state['documents'].items():
-        if ('metadata' not in item or item.get('table_amount_revision') == 1
-                or item.get('stage') in {'review', 'review_existing', 'review_not_donation', 'review_deferred_year'}
-                or item.get('review_decision', {}).get('action') == 'distinct'):
+        if 'metadata' not in item:
+            continue
+        pending = _pending_payment_layout(item)
+        legacy_refresh = (item.get('table_amount_revision') != 1
+                          and item.get('stage') not in {'review', 'review_existing', 'review_not_donation', 'review_deferred_year'}
+                          and item.get('review_decision', {}).get('action') != 'distinct')
+        if not (pending or legacy_refresh):
             continue
         old = effective_metadata(item)
         donated = donation_date(old)
@@ -511,7 +555,11 @@ def stage_saved_table_amounts(state, receipts_dir, account, config, years):
         paths = document_paths(receipts_dir, account, state, [sha])
         if paths:
             fresh = _extract_row(paths[0], account, config, donated.year)
-            stage_table_amount_candidate(item, fresh, paths[0], sha)
+            if pending and _verified_payment_recovery(item, fresh, paths[0], sha):
+                candidates[sha] = fresh
+            elif legacy_refresh:
+                stage_table_amount_candidate(item, fresh, paths[0], sha)
+    _apply_payment_recoveries(state['documents'], candidates)
 
 
 
@@ -564,6 +612,7 @@ def catalog_documents(receipts_dir, account, root, config, *, refresh_year=None)
     refreshed = set()
     date_attempted = set()
     amount_attempted = set()
+    payment_candidates = {}
     fresh_cache = {}
 
     def read_fresh(source, key, year):
@@ -648,17 +697,21 @@ def catalog_documents(receipts_dir, account, root, config, *, refresh_year=None)
                 # safely reconciled. No human review is fabricated.
                 if (refresh_year is not None and key in cached_keys
                         and key not in amount_attempted
-                        and entry.get('table_amount_revision') != 1):
+                        and (_pending_payment_layout(entry) or entry.get('table_amount_revision') != 1)):
                     old = effective_metadata(entry)
                     old_date = donation_date(old)
                     if old_date and old_date.year == refresh_year:
                         amount_attempted.add(key)
                         fresh = read_fresh(source, key, int(year.name))
-                        stage_table_amount_candidate(entry, fresh, source, key)
+                        if _pending_payment_layout(entry) and _verified_payment_recovery(entry, fresh, source, key):
+                            payment_candidates[key] = fresh
+                        elif entry.get('table_amount_revision') != 1:
+                            stage_table_amount_candidate(entry, fresh, source, key)
                 if relative not in documents[key]['paths']:
                     documents[key]['paths'].append(relative)
                 if scanned % 50 == 0:
                     emit('EXTRACTION', 'batch', source_pdfs_scanned=scanned, documents_extracted=extracted)
+    _apply_payment_recoveries(documents, payment_candidates)
     if refresh_year is not None:
         stage_saved_tax_layout(state, receipts_dir, account, config, {refresh_year}, fresh_cache=fresh_cache)
     state['extraction_counts']={'source_pdfs_scanned':scanned,'documents_extracted':extracted,

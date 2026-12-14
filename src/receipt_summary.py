@@ -12,6 +12,7 @@ from openpyxl.utils import get_column_letter, quote_sheetname
 
 from src.account_config import AccountConfig
 from src.attachment_saver import MONTH_NAMES
+from src.donation_payment_layout import HEADING, extract_payment_layout
 from src.hebrew_text_normalizer import normalize_hebrew_text
 from src.receipt_deduplication import Donation, consolidate_receipts, receipt_amount
 from src.pdf_text_extractor import (
@@ -25,6 +26,7 @@ from src.receipt_metadata_extractor import (
     STATUS_OK,
     STATUS_PARTIAL,
     ReceiptMetadata,
+    _date_candidates,
     _find_receipt_number_in_text,
     _short_tax_values,
     _valid_receipt_number,
@@ -62,6 +64,17 @@ def _score_metadata(meta: ReceiptMetadata) -> int:
     """Count non-empty critical fields to compare extraction quality across engines."""
     fields = ("amount", "receipt_date", "receipt_number", "registration_number", "tax_report_number")
     return sum(1 for f in fields if getattr(meta, f))
+
+
+def _numbered_payment_evidence(path: Path, texts: list[str]):
+    if any(HEADING.search(text) for text in texts):
+        dates = set().union(*(_date_candidates(text) for text in texts))
+        receipt_date = next(iter(dates)) if len(dates) == 1 else None
+        try:
+            return extract_payment_layout(path, receipt_date[-4:] if receipt_date else None)
+        except Exception:
+            return None  # Optional PDF reader, as for the separate tax layout.
+    return None
 
 
 def _best_metadata(pdf_path: Path, raw_text: str, normalized_text: str) -> ReceiptMetadata:
@@ -308,7 +321,8 @@ def _extract_row(
             tax_layout = extract_tax_layout(pdf_path)
         except Exception:
             tax_layout = ()  # optional evidence; preserve the existing reader path
-        resolve_identifier_evidence(meta, *receipt_sources, tax_layout=tax_layout)
+        payment_layout = _numbered_payment_evidence(pdf_path, receipt_sources)
+        resolve_identifier_evidence(meta, *receipt_sources, tax_layout=tax_layout, payment_layout=payment_layout)
     except Exception:
         meta = ReceiptMetadata(
             file_name=evidence_path.name,
