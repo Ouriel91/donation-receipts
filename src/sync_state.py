@@ -41,9 +41,9 @@ def donation_date(meta):
         return None
 
 
-IDENTIFIER_FIELDS = ("receipt_number", "tax_report_number", "donor_id")
+IDENTIFIER_FIELDS = ("receipt_number", "tax_report_number", "donor_id", "registration_number")
 # Bump when the extractor or reader changes identifier recognition.
-IDENTIFIER_REFRESH_VERSION = 2
+IDENTIFIER_REFRESH_VERSION = 3
 IDENTIFIER_REVIEW_SOURCE = "identifier_refresh_reviewed"
 AMOUNT_REVIEW_SOURCE = "historical_amount_reviewed"
 REVIEW_STATUS = 'לא ידוע / דורש בירור'
@@ -53,6 +53,8 @@ PUBLICATION_ID = re.compile(r'(?:d|legacy|retained)-[0-9a-f]{64}(?:-h[0-9a-f]{16
 def _refresh_identifiers(entry, meta, year, *, published=None, replaceable=()):
     changes = {}
     for field in IDENTIFIER_FIELDS:
+        if field == 'registration_number':
+            continue  # Only selected, registry-backed proposals may change an issuer ID.
         before = entry['metadata'].get(field, '')
         after = getattr(meta, field)
         donor_mislabel = (field == 'donor_id' and published is not None and bool(meta.receipt_number)
@@ -112,7 +114,8 @@ def _applied_identifier_proof(entry, index_entry, sha, field, value):
     return None
 
 
-def refresh_selected_identifiers(receipts_dir, reports_dir, accounts_dir, account, root, year, selected, *, preview=False):
+def refresh_selected_identifiers(receipts_dir, reports_dir, accounts_dir, account, root, year, selected, *,
+                                 preview=False, public_registry=None):
     """Read verified PDFs and compare to their unique indexed publication."""
     from src.account_config import load_account_config
     from src.report_layout import _report_field_columns
@@ -173,7 +176,8 @@ def refresh_selected_identifiers(receipts_dir, reports_dir, accounts_dir, accoun
                 replaceable = {}
                 columns = _report_field_columns(ws)
                 managed = index[key].get('managed', {})
-                review_fields = IDENTIFIER_FIELDS if account == 'manual' else IDENTIFIER_FIELDS[:2]
+                review_fields = tuple(field for field in IDENTIFIER_FIELDS
+                                      if field != 'donor_id' or account == 'manual')
                 for field in review_fields:
                     if field == 'donor_id' and field not in columns:
                         continue
@@ -220,6 +224,29 @@ def refresh_selected_identifiers(receipts_dir, reports_dir, accounts_dir, accoun
                 else:
                     trial['identifier_refresh'] = {'version': IDENTIFIER_REFRESH_VERSION,
                                                    'year': year, 'proposals': {}}
+                if (readable and set(index[key]['documents']) == {sha} and public_registry is not None
+                        and 'registration_number' in published and cached.receipt_number
+                        and 'registration_number' not in entry.get('verified_identifier_updates', {})
+                        and not extracted.registration_number):
+                    from src.association_correction import source_association_proposal
+                    from src.receipt_deduplication import receipt_amount
+                    evidence = source_association_proposal(source, public_registry)
+                    if digest(source.read_bytes()) != sha:
+                        raise SyncError('identifier_source_changed', 'Source changed during extraction')
+                    registered = published['registration_number']
+                    read = evidence.get('receipt', {}) if evidence else {}
+                    amount = receipt_amount(read.get('amount', extracted.amount))
+                    if (evidence and registered in ('', evidence['original'])
+                            and cached.registration_number in ('', evidence['original'])
+                            and read.get('number', extracted.receipt_number) == cached.receipt_number
+                            and read.get('date', extracted.receipt_date) == cached.receipt_date
+                            and amount is not None and amount == receipt_amount(cached.amount)):
+                        trial['identifier_refresh']['proposals']['registration_number'] = {
+                            'before': entry['metadata'].get('registration_number', ''),
+                            'published_before': registered,
+                            'value': evidence['registry']['registration_number'],
+                            'evidence': evidence, 'publication': key,
+                        }
                 protected.extend(field for field in replaceable
                                  if field not in trial['identifier_refresh']['proposals'])
                 output.append({'document_sha256': sha, 'publication_id': key, 'month': date.month,
@@ -328,6 +355,25 @@ def review_identifiers(receipts_dir, account, root, year, decisions=(), *,
             date = donation_date(effective_metadata(entry))
             if not date or date.year != year:
                 raise SyncError('identifier_review_year', 'Donation is outside the requested report year')
+            if field == 'registration_number':
+                from src.association_correction import source_association_proposal
+                from src.receipt_deduplication import _identity
+                source = document_paths(receipts_dir, account, state, (sha,))[0]
+                evidence = source_association_proposal(source, public_registry or root / 'organizations.json')
+                if (not evidence or evidence != proposal.get('evidence')
+                        or evidence['registry']['registration_number'] != value
+                        or digest(source.read_bytes()) != sha):
+                    raise SyncError('identifier_review_stale', 'Issuer evidence changed; refresh the proposal')
+                original = _review_target(reports_dir, account, year, proposal['publication'], field,
+                                          published_before, sha=sha, allow_unmanaged=True)
+                original.registration_number = value
+                identity = _identity(original)
+                if any(other_sha != sha and other.get('logical_id')
+                       and other['logical_id'] != proposal['publication']
+                       and other.get('review_decision', {}).get('action') != 'distinct'
+                       and _identity(effective_metadata(other)) == identity
+                       for other_sha, other in state['documents'].items() if other.get('metadata')):
+                    raise SyncError('identifier_duplicate_review', 'Corrected issuer matches an existing contribution')
             previous = entry.get('verified_identifier_updates', {}).get(field)
             if previous is not None:
                 # The selected refresh proved this exact applied approval and
@@ -343,6 +389,8 @@ def review_identifiers(receipts_dir, account, root, year, decisions=(), *,
                 'source': IDENTIFIER_REVIEW_SOURCE, 'year': year,
                 'value': value, 'before': published_before,
             }
+            if field == 'registration_number':
+                entry['verified_identifier_updates'][field]['evidence'] = evidence
             del entry['identifier_refresh']['proposals'][field]
 
         for sha, publication, value, reason in clear_manual_tax:
@@ -500,23 +548,35 @@ def stage_table_amount_candidate(entry, fresh, source, sha):
 def _pending_payment_layout(item):
     metadata = item.get('metadata')
     return (bool(metadata) and item.get('stage') in (None, 'review')
-            and 'invalid_donation_amount' in (item.get('publication_pending'), item.get('reason'))
+            and (item.get('publication_pending') in {'invalid_donation_amount', 'deferred_tax_year'}
+                 or item.get('reason') == 'invalid_donation_amount')
             and not any(item.get(field) for field in ('logical_id', 'historical_review_ids', 'review_decision',
                                                      'verified_identifier_updates'))
             and not any(field in item for field in ('donation_amount_override', 'donation_date_override'))
-            and not metadata.get('receipt_number') and not metadata.get('amount'))
+            and not metadata.get('amount'))
 
 
 def _verified_payment_recovery(item, fresh, source, sha):
     from src.donation_payment_layout import RECEIPT_NUMBER
     from src.receipt_deduplication import receipt_amount
+    from src.receipt_metadata_extractor import _is_valid_corporate_registration_number
 
     old = effective_metadata(item)
+    old_date, fresh_date = donation_date(old), donation_date(fresh)
+    proven_number = (
+        fresh.receipt_date_verified and re.fullmatch(r'(?:[0-9]+|[0-9]{2}/[0-9]{6})', fresh.receipt_number)
+        and old.receipt_number in ('', fresh.receipt_number)
+    ) or (
+        not old.receipt_number and item.get('publication_pending') != 'deferred_tax_year'
+        and RECEIPT_NUMBER.fullmatch(fresh.receipt_number)
+    )
     return (fresh.payment_total_verified and receipt_amount(fresh.amount) is not None and not fresh.full_source_serial
-            and RECEIPT_NUMBER.fullmatch(fresh.receipt_number) is not None
-            and bool(old.registration_number) and old.registration_number == fresh.registration_number
-            and old.receipt_date == fresh.receipt_date
-            and not any(note in fresh.notes for note in IDENTIFIER_REVIEW_NOTES.values())
+            and bool(proven_number)
+            and _is_valid_corporate_registration_number(old.registration_number)
+            and old.registration_number == fresh.registration_number
+            and (old.receipt_date == fresh.receipt_date
+                 or (fresh.receipt_date_verified and old_date and fresh_date and old_date.year == fresh_date.year))
+            and IDENTIFIER_REVIEW_NOTES['receipt_number'] not in fresh.notes
             and digest(source.read_bytes()) == sha)
 
 
@@ -532,8 +592,18 @@ def _apply_payment_recoveries(documents, candidates):
         # Compare every proposed identity before accepting any of them.
         if not any(other != sha and identity != proposed and _possibly_same(proposed, identity)
                    for other, identity in identities.items()):
-            documents[sha]['metadata'].update(receipt_number=fresh.receipt_number, amount=fresh.amount,
-                                               payment_total_verified=True)
+            values = documents[sha]['metadata']
+            values.update(receipt_number=fresh.receipt_number, amount=fresh.amount,
+                          payment_total_verified=True)
+            if fresh.receipt_date_verified:
+                values.update(receipt_date_verified=True, extraction_status=fresh.extraction_status, notes=fresh.notes)
+                if values['receipt_date'] != fresh.receipt_date:
+                    documents[sha]['original_extracted_receipt_date'] = values['receipt_date']
+                    values['receipt_date'] = fresh.receipt_date
+                if fresh.organization_name:
+                    values['organization_name'] = fresh.organization_name
+                if fresh.donor_name:
+                    values['donor_name'] = fresh.donor_name
 
 
 def stage_saved_table_amounts(state, receipts_dir, account, config, years):

@@ -144,6 +144,7 @@ def main():
     manual_queue = parser.add_mutually_exclusive_group()
     manual_queue.add_argument("--diagnose-review", action="store_true")
     manual_queue.add_argument("--retry-review", action="store_true")
+    parser.add_argument("--retry-review-document", action="append", metavar="SHA256")
     manual_queue.add_argument("--resolve-manual-duplicate", nargs=3,
                               metavar=("REVIEW_ITEM_ID", "OWNER_SHA256", "REVIEW_REASON"),
                               help="Resolve a queued duplicate (append :duplicate to the review SHA for a same-byte copy)")
@@ -190,6 +191,9 @@ def main():
     selection.add_argument("--preview-identifier", action="append", metavar="SHA256")
     selection.add_argument("--refresh-identifier", action="append", metavar="SHA256")
     args = parser.parse_args()
+    if args.retry_review_document and (args.mode != 'manual' or not args.retry_review
+                                       or args.year is None or args.fresh_extraction):
+        parser.error("--retry-review-document requires manual --retry-review and a report year")
     if args.resolve_manual_duplicate or args.confirm_logical_duplicate:
         if (args.mode != 'manual' or not args.resolve_manual_duplicate
                 or any((args.account, args.dry_run, args.plan, args.delta, args.resume_pending,
@@ -292,7 +296,8 @@ def main():
                     print({'manual_duplicate_resolved': int(changed)})
                 else:
                     print(run_manual(scope, args.year, fresh=args.fresh_extraction,
-                                     decisions=args.manual_decisions, retry_review=args.retry_review))
+                                     decisions=args.manual_decisions, retry_review=args.retry_review,
+                                     retry_documents=args.retry_review_document or ()))
             elif args.mode == 'combined':
                 from src.combined_report import run_combined
                 print(run_combined(scope, args.year))
@@ -344,7 +349,7 @@ def main():
             if selected:
                 result = refresh_selected_identifiers(
                     receipts_dir, reports_dir, accounts_dir, args.account, scope.runtime, args.year,
-                    selected, preview=bool(args.preview_identifier),
+                    selected, preview=bool(args.preview_identifier), public_registry=scope.registry,
                 )
             else:
                 result = review_identifiers(receipts_dir, args.account, scope.runtime, args.year,

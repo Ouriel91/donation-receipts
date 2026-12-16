@@ -7,7 +7,7 @@ from openpyxl.comments import Comment
 
 from src import main
 from src.organization_enrichment import LIVE_HEADERS
-from src.sync_state import digest
+from src.sync_state import IDENTIFIER_REFRESH_VERSION, digest
 from src.sync_workbook import ID_HEADER, headers
 from tests.test_qa_fixes_2026 import document, env, put, report, rows, saved, synthetic_text
 
@@ -20,7 +20,8 @@ def test_review_saved_documents_and_publish_only_approved_via_annual_entrypoint(
     workbook = report(base)
     catalog = registry / 'sync-primary.json'
     first, second = map(lambda path: digest(path.read_bytes()), (source, protected))
-    assert all(json.loads(catalog.read_bytes())['documents'][sha]['identifier_refresh']['version'] == 2
+    state = json.loads(catalog.read_bytes())
+    assert all(state['documents'][sha]['identifier_refresh']['version'] == IDENTIFIER_REFRESH_VERSION
                for sha in (first, second))
     with closing(openpyxl.load_workbook(workbook)) as wb:
         for ws, row in rows(wb):

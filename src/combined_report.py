@@ -113,6 +113,8 @@ def _read(scope, account, year, catalog=None):
             )}
             if entry.get('identifier_approvals'):
                 protected.update(('receipt_number', 'tax_report_number', 'amount'))
+                if any(key.endswith(':registration_number') for key in entry['identifier_approvals']):
+                    protected.add('registration_number')
             status_col = display_column(ws, 'section46_status') or cols.get('section46_status')
             status = str(ws.cell(row, status_col).value or '') if status_col else ''
             accepted.append(PublishedDonation(account, publication, meta, status, protected,

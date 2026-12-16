@@ -12,7 +12,7 @@ from src.sync_workbook import ID_HEADER, headers
 from tests.test_qa_fixes_2026 import document, env, put, report, rows, saved
 
 
-def test_v2_selected_refresh_compares_published_and_requires_review(env, monkeypatch):
+def test_selected_refresh_compares_published_and_requires_review(env, monkeypatch):
     base, root = env
     path = put(base, document(), 'source.pdf')
     saved(env)
@@ -21,7 +21,7 @@ def test_v2_selected_refresh_compares_published_and_requires_review(env, monkeyp
     sha = sync_state.digest(path.read_bytes())
     before = catalog.read_bytes()
     item = json.loads(before)['documents'][sha]
-    assert item['identifier_refresh']['version'] == 2
+    assert item['identifier_refresh']['version'] == sync_state.IDENTIFIER_REFRESH_VERSION
     assert item['metadata']['receipt_number'] == '1001'
 
     with closing(openpyxl.load_workbook(workbook)) as wb:

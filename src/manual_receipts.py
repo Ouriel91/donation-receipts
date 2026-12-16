@@ -103,7 +103,7 @@ def _inspect(path, raw, year, evidence=None, *, source_name=None):
     receipt_conflict = IDENTIFIER_REVIEW_NOTES['receipt_number'] in notes
     tax_conflict = IDENTIFIER_REVIEW_NOTES['tax_report_number'] in notes
     receipt_texts = [_without_full_tax_fields(value) for value in texts]
-    has_receipt_label = any(_RECEIPT.search(value) for value in receipt_texts)
+    has_receipt_label = meta.receipt_date_verified or any(_RECEIPT.search(value) for value in receipt_texts)
     if not has_receipt_label and meta.receipt_number:
         payment_layout = receipt_summary._numbered_payment_evidence(path, receipt_texts)
         has_receipt_label = payment_layout is not None and payment_layout[0] == {meta.receipt_number}
@@ -112,7 +112,9 @@ def _inspect(path, raw, year, evidence=None, *, source_name=None):
     excluded = {meta.registration_number, meta.donor_id} | _short_tax_values(*texts)
     receipt_heading = any(has_receipt_heading(value, excluded) for value in receipt_texts)
     dates = _date_candidates(text)
-    if meta.full_source_serial and meta.payment_total_verified:
+    if meta.receipt_date_verified:
+        dates = {donation_date(meta)}
+    elif meta.full_source_serial and meta.payment_total_verified:
         dates = _rivhit_dates(texts)
         if len(dates) == 1:
             meta.receipt_date = next(iter(dates)).strftime('%d/%m/%Y')
@@ -191,7 +193,8 @@ def _manual_reports(reports):
                 yield year, report
 
 
-def run_manual(scope, year=None, *, fresh=False, decisions=None, retry_review=False, all_affected=False, lock_owner=None):
+def run_manual(scope, year=None, *, fresh=False, decisions=None, retry_review=False,
+               retry_documents=(), all_affected=False, lock_owner=None):
     requested_year = year
     if year is None:
         if not all_affected or fresh or decisions:
@@ -199,6 +202,9 @@ def run_manual(scope, year=None, *, fresh=False, decisions=None, retry_review=Fa
         year = datetime.now(timezone.utc).year
     if not 1900 <= year <= 9998:
         raise ValueError('Invalid manual report year')
+    if retry_documents and (not retry_review or len(set(retry_documents)) != len(retry_documents)
+                            or any(not re.fullmatch(r'[0-9a-f]{64}', key) for key in retry_documents)):
+        raise ValueError('Select distinct manual review source hashes')
     scope.require()
     base = safe_path(scope.receipts / 'manual')
     inbox = safe_path(base / 'inbox')
@@ -214,9 +220,9 @@ def run_manual(scope, year=None, *, fresh=False, decisions=None, retry_review=Fa
         if decisions:
             _apply_review(scope, base, year, intake, intake_path, catalog, catalog_path, decisions)
         _recover_catalog(intake, catalog, catalog_path)
-        retried = _retry_review(base, year, intake, intake_path, catalog) if retry_review else 0
+        retried = _retry_review(base, year, intake, intake_path, catalog, retry_documents) if retry_review else 0
         processed, duplicates = 0, 0
-        for source in sorted(inbox.iterdir()):
+        for source in () if retry_documents else sorted(inbox.iterdir()):
             if source.suffix.lower() != '.pdf' or not safe_path(source).is_file():
                 continue
             identity = _submission_identity(source)
@@ -303,7 +309,8 @@ def run_manual(scope, year=None, *, fresh=False, decisions=None, retry_review=Fa
                     _refresh_identifiers(entry, refreshed, year)
             atomic_json(catalog_path, catalog)
         from src.sync_state import stage_saved_table_amounts
-        stage_saved_table_amounts(catalog, scope.receipts, 'manual', None, {year})
+        if not retry_documents:
+            stage_saved_table_amounts(catalog, scope.receipts, 'manual', None, {year})
         atomic_json(catalog_path, catalog)
         from src.sync import publish
 
@@ -555,11 +562,32 @@ def diagnose_review(scope, year):
                **evidence, 'result': reason or 'publishable'}
 
 
-def _retry_review(base, year, intake, intake_path, catalog):
+def _retry_review(base, year, intake, intake_path, catalog, selected=()):
+    if selected:
+        queue = []
+        for key in selected:
+            entry = intake['documents'].get(key, {})
+            if (entry.get('stage') == 'extracted' and entry.get('retained_review_source')
+                    and (donated := donation_date(effective_metadata(entry))) and donated.year == year):
+                if digest(_source(base, entry['retained_review_source']).read_bytes()) != key:
+                    raise ValueError('Retained manual original changed')
+                continue
+            if entry.get('stage') == 'review' and entry.get('reason') == 'duplicate_manual_receipt':
+                _read_review_pdf(base, key, entry)
+                continue  # Leave the existing duplicate decision workflow in charge.
+            if (entry.get('stage') != 'review' or entry.get('reason') != 'missing_or_ambiguous_date_or_amount'
+                    or entry.get('review_decision') or entry.get('review_history')):
+                raise ValueError('Each selected original must be in the unresolved date or amount review queue')
+            queue.append((key, entry))
+    else:
+        queue = _review_queue(intake)
     promoted = 0
-    for key, entry in _review_queue(intake):
+    for key, entry in queue:
         path, raw = _read_review_pdf(base, key, entry)
         meta, reason = _inspect(path, raw, year, source_name=entry['metadata']['file_name'])
+        donated = donation_date(meta)
+        if selected and (reason or not meta.receipt_date_verified or not donated or donated.year != year):
+            continue
         entry['metadata'] = asdict(meta)
         duplicate = _matching_manual(key, meta, intake, catalog) if not reason else None
         if duplicate:
@@ -569,9 +597,10 @@ def _retry_review(base, year, intake, intake_path, catalog):
         if reason:
             entry['reason'] = reason
         else:
-            donated = donation_date(meta)
             target = safe_path(base / str(donated.year) / MONTH_NAMES[donated.month] / f'{key}.pdf')
             _store(target, raw)
+            if selected:
+                entry['retained_review_source'] = entry['paths'][0]
             entry['paths'] = [target.relative_to(base).as_posix()]
             entry['stage'] = 'extracted'
             entry.pop('reason')
@@ -639,7 +668,8 @@ def _reconcile_review(base, intake, catalog):
                   for entry in state.get(field, {}).values() for relative in entry['paths']}
     removed = 0
     for key, entry in intake['documents'].items():
-        if entry['stage'] != 'extracted' or key not in catalog['documents']:
+        if (entry['stage'] != 'extracted' or key not in catalog['documents']
+                or entry.get('retained_review_source')):
             continue
         relative = f'review/{key}.pdf'
         if relative in referenced:
