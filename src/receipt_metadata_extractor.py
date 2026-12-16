@@ -176,6 +176,17 @@ _MARKED_DONATION_RECEIPT = re.compile(
     rf"(?:מספר|רפסמ|מס[׳’']?|סמ[׳’']?|׳סמ|#)(?![א-ת])"
     rf"{_LABEL_SEPARATOR}{_ADDITIONAL_ID}"
 )
+# Complete visual-order lines emitted by PDF readers for a marked heading.
+_VISUAL_MARKED_DONATION_RECEIPT = re.compile(
+    rf"^[ \t]*(?:(?:מקור|רוקמ|העתק|קתעה|עותק|קתוע)[ \t]*{_DASH}[ \t]*)?"
+    rf"{_ADDITIONAL_ID}[ \t]+[׳'‘’״\"]?[ \t]*(?:מס|סמ)[׳'‘’״\"]?[ \t]+"
+    rf"(?:תרומה[ \t]+קבלה|המורת[ \t]+הלבק)[ \t]*$", re.MULTILINE,
+)
+_LOGICAL_MARKED_DONATION_RECEIPT = re.compile(
+    rf"^[ \t]*(?:קבלה[ \t]+תרומה|הלבק[ \t]+המורת)[ \t]+"
+    rf"(?:מס[׳'‘’״\"]?|[׳'‘’״\"]?סמ)(?:[ \t]*[:：][ \t]*|[ \t]+){_ADDITIONAL_ID}"
+    rf"(?:[ \t]+(?:{_DASH}[ \t]*)?(?:מקור|רוקמ|העתק|קתעה|עותק|קתוע))?[ \t]*$", re.MULTILINE,
+)
 # Visual PDF order: the complete identifier sits immediately before the
 # donation heading, sometimes glued to the original/copy marker by the reader.
 _VISUAL_DONATION_RECEIPT = re.compile(
@@ -415,6 +426,7 @@ class ReceiptMetadata:
     receipt_series: str = ""
     receipt_terminal: str = ""
     tax_layout_verified: bool = False
+    receipt_date_verified: bool = False  # Bound to a verified legacy payment layout.
 
 
 # Expanded formats are accepted only with a receipt/donation date label;
@@ -755,7 +767,8 @@ def _number_first_donation_receipts(text, excluded):
 def _additional_receipt_numbers(text: str, excluded: set[str], *, filename=False):
     patterns = (_ADDITIONAL_RECEIPT, _RC_RECEIPT, _RC_RECEIPT_VISUAL)
     if not filename:
-        patterns += (_DASHED_RECEIPT_LABEL, _VISUAL_MARKED_RECEIPT)
+        patterns += (_DASHED_RECEIPT_LABEL, _VISUAL_MARKED_RECEIPT,
+                     _LOGICAL_MARKED_DONATION_RECEIPT, _VISUAL_MARKED_DONATION_RECEIPT)
     for pattern in patterns:
         for match in pattern.finditer(text):
             value = match.group(1)
@@ -973,10 +986,16 @@ def resolve_identifier_evidence(meta: ReceiptMetadata, *sources: str, tax_layout
     if not texts:
         return
     observed = set().union(*(_observed_receipt_ids(text) for text in texts))
+    marked_candidates = {match[1] for text in texts
+                         for pattern in (_VISUAL_MARKED_DONATION_RECEIPT, _LOGICAL_MARKED_DONATION_RECEIPT)
+                         for match in pattern.finditer(_without_full_tax_fields(text))}
+    donor_labels = marked_candidates & {match[1] for text in texts for match in _DONOR_ID.finditer(text)}
     labelled = observed | {match.group(1) for text in texts
-                          for match in _MARKED_DONATION_RECEIPT.finditer(_without_full_tax_fields(text))
+                          for pattern in (_MARKED_DONATION_RECEIPT, _VISUAL_MARKED_DONATION_RECEIPT,
+                                          _LOGICAL_MARKED_DONATION_RECEIPT)
+                          for match in pattern.finditer(_without_full_tax_fields(text))
                           if _additional_identifier_is_valid(match.group(1), text, match.end(1), set())}
-    if meta.donor_id in labelled:
+    if meta.donor_id in labelled and meta.donor_id not in donor_labels:
         meta.donor_id = next((match.group(1) for text in texts for match in _DONOR_ID.finditer(text)
                               if match.group(1) not in labelled and match.group(1) != meta.registration_number), '')
     excluded = {meta.registration_number, meta.donor_id}
@@ -984,7 +1003,7 @@ def resolve_identifier_evidence(meta: ReceiptMetadata, *sources: str, tax_layout
     if institution_serials:
         meta.full_source_serial = next(iter(institution_serials)) if len(institution_serials) == 1 else ''
         payment_layout = None
-    receipt_exclusions = excluded | _short_tax_values(*texts)
+    receipt_exclusions = excluded | donor_labels | _short_tax_values(*texts)
     explicit_receipts = observed - receipt_exclusions
     if payment_layout is not None:
         payment_ids, payment_amount = payment_layout
@@ -995,6 +1014,7 @@ def resolve_identifier_evidence(meta: ReceiptMetadata, *sources: str, tax_layout
         receipt_text = _without_full_tax_fields(text)
         explicit_receipts.update(_number_first_donation_receipts(receipt_text, receipt_exclusions))
         for pattern in (_RECEIPT_NUM_LABEL, _RECEIPT_NUM_LABEL_REVERSED, _MARKED_DONATION_RECEIPT,
+                        _VISUAL_MARKED_DONATION_RECEIPT, _LOGICAL_MARKED_DONATION_RECEIPT,
                         _VISUAL_DONATION_RECEIPT, _VISUAL_ORIGINAL_DONATION_RECEIPT,
                         _DASHED_RECEIPT_LABEL, _VISUAL_MARKED_RECEIPT, _COPY_DASHED_RECEIPT):
             explicit_receipts.update(
@@ -1026,6 +1046,12 @@ def resolve_identifier_evidence(meta: ReceiptMetadata, *sources: str, tax_layout
                 value, text, match.end(1), receipt_candidates | {meta.receipt_number} | excluded,
             ):
                 tax_candidates.add(value)
+    # A token explicitly printed in both fields is ambiguous as a receipt ID.
+    # Keep the tax evidence and leave the new marked heading for review.
+    conflicting_receipts = receipt_candidates & marked_candidates & tax_candidates
+    receipt_candidates -= conflicting_receipts
+    if meta.receipt_number in conflicting_receipts | (marked_candidates & receipt_exclusions):
+        meta.receipt_number = ''
 
     # Physical spans may split a leading ordinary digit from the bold value.
     # The exact full label, a single bold run, and corroborating text are required.

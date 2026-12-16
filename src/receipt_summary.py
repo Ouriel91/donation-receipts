@@ -13,6 +13,8 @@ from openpyxl.utils import get_column_letter, quote_sheetname
 from src.account_config import AccountConfig
 from src.attachment_saver import MONTH_NAMES
 from src.donation_payment_layout import HEADING, extract_payment_layout
+from src.legacy_receipt_layout import legacy_receipt
+from src.receipt_metadata_extractor import IDENTIFIER_REVIEW_NOTES
 from src.hebrew_text_normalizer import normalize_hebrew_text
 from src.receipt_deduplication import Donation, consolidate_receipts, receipt_amount
 from src.pdf_text_extractor import (
@@ -268,6 +270,7 @@ def _extract_row(
     evidence_path = pdf_path if source_name is None else pdf_path.with_name(source_name)
     try:
         raw_text = extract_text_from_pdf(pdf_path)
+        reader_text = raw_text
         normalized = normalize_hebrew_text(raw_text)
         meta = _best_metadata(evidence_path, raw_text, normalized)
         receipt_sources = [normalized, raw_text]
@@ -323,6 +326,25 @@ def _extract_row(
             tax_layout = ()  # optional evidence; preserve the existing reader path
         payment_layout = _numbered_payment_evidence(pdf_path, receipt_sources)
         resolve_identifier_evidence(meta, *receipt_sources, tax_layout=tax_layout, payment_layout=payment_layout)
+        legacy = legacy_receipt(reader_text, raw_mupdf)
+        if legacy is not None and (not legacy or not meta.registration_number
+                                   or IDENTIFIER_REVIEW_NOTES['receipt_number'] in meta.notes):
+            meta.amount = ""
+            meta.payment_total_verified = False
+            meta.extraction_status = STATUS_NEEDS_REVIEW
+            meta.notes = "; ".join(filter(None, (meta.notes, "סכום או תאריך במסמך דורשים אימות")))
+        elif legacy:
+            meta.receipt_number = legacy.number
+            meta.receipt_date = legacy.donated
+            meta.amount = format(legacy.amount, 'f')
+            meta.payment_total_verified = meta.receipt_date_verified = True
+            if legacy.organization:
+                meta.organization_name = legacy.organization
+            if legacy.donor:
+                meta.donor_name = legacy.donor
+            meta.notes = "; ".join(note for note in meta.notes.split("; ")
+                                   if note and note != "תאריך מתוך שם הקובץ" and not note.startswith("חסר: "))
+            meta.extraction_status = STATUS_OK if meta.tax_report_number and meta.organization_name else STATUS_PARTIAL
     except Exception:
         meta = ReceiptMetadata(
             file_name=evidence_path.name,
