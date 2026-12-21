@@ -89,3 +89,14 @@ desktop.ini
 *.zip
 **/.agents/
 **/.codex/
+
+# Local exports, installed settings and private migration records
+exports/
+submissions/
+*.whl
+*.onnx
+*.pyd
+**/migration-hashes.json
+**/identity-crosswalk.json
+**/.installation
+**/mailbox.txt

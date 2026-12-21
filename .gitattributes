@@ -53,3 +53,7 @@
 /src/workbook_maintenance.py -text
 /scripts/Register-DonationReceiptsDelta.ps1 -text
 /src/product.py -text
+
+# Preserve the reviewed ZIP inputs and UI test sources byte for byte.
+/ui/** -text whitespace=blank-at-eol,blank-at-eof,space-before-tab,cr-at-eol
+/ui-tests/** -text whitespace=blank-at-eol,blank-at-eof,space-before-tab,cr-at-eol
