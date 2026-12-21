@@ -18,8 +18,8 @@ import subprocess
 import sys
 import tomllib
 MAX_BLOB = 512 * 1024
-PRIVATE_PARTS = frozenset({'data', 'private', 'cache', 'caches', 'runtime', 'receipts', 'reports', 'accounts', 'secrets', 'tokens', 'logs', 'section46_evidence', 'evidence', 'snapshots', 'backups', 'backup', '_archive', '_qa', '.aws', '.agents', '.codex'})
-PRIVATE_SUFFIXES = frozenset({'.csv', '.tsv', '.xlsx', '.xls', '.xlsm', '.xlsb', '.pem', '.key', '.p12', '.pfx', '.sqlite', '.sqlite3', '.db', '.log', '.zip', '.bundle', '.bak'})
+PRIVATE_PARTS = frozenset({'exports', 'submissions', 'data', 'private', 'cache', 'caches', 'runtime', 'receipts', 'reports', 'accounts', 'secrets', 'tokens', 'logs', 'section46_evidence', 'evidence', 'snapshots', 'backups', 'backup', '_archive', '_qa', '.aws', '.agents', '.codex'})
+PRIVATE_SUFFIXES = frozenset({'.whl', '.onnx', '.pyd', '.csv', '.tsv', '.xlsx', '.xls', '.xlsm', '.xlsb', '.pem', '.key', '.p12', '.pfx', '.sqlite', '.sqlite3', '.db', '.log', '.zip', '.bundle', '.bak'})
 TEXT_SUFFIXES = frozenset({'.py', '.md', '.txt', '.json', '.toml', '.yaml', '.yml', '.ini', '.cfg', '.ps1', '.sh', '.xml', '.example', '.wsb'})
 SAFE_NAMES = frozenset({'.gitignore', '.gitattributes', 'pre-commit', 'pre-push', 'LICENSE', 'Dockerfile', '.dockerignore', '.fictional-agent-workspace'})
 SYNTHETIC_BINARIES = {
@@ -175,6 +175,54 @@ SANITIZED_TEXT.update({'docs/PHASE4.md': {'9f7d72a739cff94cb67e0b20fb73a606b57ee
 PRIVATE_KEYS = frozenset(bytes.fromhex('6f7267616e697a6174696f6e73 7461785f65766964656e6365 617070726f76616c5f706572696f6473 64656e69616c5f706572696f6473 7265676973747279 7265636f726473 71756172616e74696e65 6f6666696369616c5f6e616d65 726567697374726174696f6e5f6e756d626572 7461785f66696c655f6e756d626572 65766964656e63655f736861323536 6163636573735f746f6b656e 726566726573685f746f6b656e 636c69656e745f736563726574 707269766174655f6b6579 646f6e6f725f6e616d65 646f6e6f725f6964'.replace(' ', '20')).decode('ascii').split())
 OID_PATTERN = '(?:[0-9a-f]{40}|[0-9a-f]{64})'
 
+# Exact reviewed synthetic screenshots. Any changed image requires fresh review.
+SYNTHETIC_BINARIES.update({
+    'ui/help/accounts.png': '489dcebd91bc58029213fe94076151a2be3e9bf9f502767c841d687200e55fc5',
+    'ui/help/automation.png': '348700fff4d0d7149ceaa2765535dd8a78f1873e9e92526b961fbd8272323cdc',
+    'ui/help/dashboard.png': 'b9f5ac2817f1d7a336e2d63fffb844799c1ea0de7a9f2f37811edb1311d4c827',
+    'ui/help/delta.png': 'bc8b46026c9014c00e83f4112273ff0e9efec840c4e81b51c91a336d57dfff52',
+    'ui/help/history.png': '0fa868a3ba89eb6c60ab325f51ef4a049f9f25ed4a9fd733c23416f7c9db107e',
+    'ui/help/review.png': '562cf63d2776257947156173c6f6df8340e0a59689ff55bc6e5efbada7a3731d',
+    'ui/help/scan.png': 'e4bccd454dd6560d47a98a56a7fc90c636393adc98e56ea63bc9c77d565731c6',
+    'ui/help/submit.png': 'af2b151804fa720c71743434631379fd28602eededea9ccdf669222fe038a65d',
+    'ui/help/upload.png': 'b5d9a73a062ea562e99942e789732f01e41e8f85518a1abca682cb2e3d56dcfb',
+})
+# Source uses operational field names. These exceptions are path and digest bound.
+# The credential checks and content parsing still run before acceptance.
+REVIEWED_SYNTHETIC_SOURCES.update({
+    'ui/src/annual_baseline.py': {'5827d504b88515fc49751f2092cd361f935ae0df9bc50c125dcc336afd63145d'},
+    'ui/src/association_correction.py': {'f229f795383214fc7cc0bdbe2eedec48eb320d46aff772dcb5c2eab09920c801'},
+    'ui/src/automation.py': {'ecacf31c2af420ef76ec210ea5722196a36c3968e02ce41ec31b8378cbf5701e'},
+    'ui/src/combined_report.py': {'c7123a7f9c8e9f0e5dcce5c7bb5320297c1ddd3f747bb1941b4802e85384197b'},
+    'ui/src/delta_sync.py': {'ef3d7a04facb80d5cd60d93172baf14e824beb0acab522cb51a231ea86f07dd5'},
+    'ui/src/installation.py': {'fe3635bdb0ab45f7ab0879af881d3110bf8a4c3fbf88077ce1a47b74fe0fe685'},
+    'ui/src/legacy_receipt_layout.py': {'3e80b80a82c1427038a920a391a7f4fc0bce2001979408289d1446b45554a912'},
+    'ui/src/logger.py': {'5bda4b00f4d44a1444e43a831e345a4e5849f3e6628588d6d3e6e11800601240'},
+    'ui/src/manual_receipts.py': {'e9fb8ff89d87df61c1be09f3d016c9e5632bb3376602b95bab05492b8b212c79'},
+    'ui/src/organization_cache.py': {'ff78f47e78237a609267bc04b63f5c719dc41eaab25eee0864e062761b7cff51'},
+    'ui/src/organization_enrichment.py': {'d7c8e53e414d03bb2cea24779ddd29e942c10f4e76b763f0b7a05a2bbc663fec'},
+    'ui/src/providers/gmail_auth.py': {'c0a020adee79ca766ba3c2e9bac45167af21b3a7faa9f49ce6f71643f6650597'},
+    'ui/src/receipt_deduplication.py': {'d6dc4f9b56618bd25a840d0ec2b5c79cfde07f9a648c4f44da8c68602b98ecf6'},
+    'ui/src/receipt_metadata_extractor.py': {'ce1f0b5cbfe1847b1c95ac37390fe65b177bdec90b6e82b5d1664f02e3e79f8a'},
+    'ui/src/receipt_summary.py': {'38ebd954d4085ad9978e8ec624b12ccdb52e3c75217704545451e1bf627e61e5'},
+    'ui/src/registry_csv.py': {'3459ab31a06c553d9ce1a3b1c9216791ec8aa67c162340a8d1ef08de7400ea8c'},
+    'ui/src/registry_sync.py': {'63b9e28fa4433eea10dbb7b1364003ad91f1f22246fcf3d759f59bffdca50dbe'},
+    'ui/src/report_layout.py': {'9782941d5f4b063ddb7410a43c37f80e26cc2e4f378bcc9904fc81c040e033d9'},
+    'ui/src/section46.py': {'7c6394cd884f0b605892eebc8568bdcab19b82f853550fa8495de14bfc0cba0a'},
+    'ui/src/section46_cli.py': {'6ff448360ccb7c96951a9482fa31eca554a1e8fe61e8fb97cd5d0a082a9c1f34'},
+    'ui/src/section46_live.py': {'57f05c818e29321d56c2602824bd3513ce24d9a88036f0c05b7e9e4100b52a8d'},
+    'ui/src/sync.py': {'9eadb2b68241e84c63ef5ed0cebaffe91a87f6396c0702badf65d4873b4d427e'},
+    'ui/src/sync_review.py': {'60c5c1e80ff2e159cb7662b02df9bc275b317ec510db2d9a5b14d7708ec2f305'},
+    'ui/src/sync_state.py': {'33f95258a44a95324d417a8bb88dde456b7a71d49c1ab81beb5b30c766bb547d'},
+    'ui/src/sync_workbook.py': {'780a3a0500c9bcf4220fc1ac087ef24d99db13e0682ca9dd6a92eb302bd5f5aa'},
+    'ui/src/user_scope.py': {'54f8e2dd7205d1a0a92cd2713c0e8dd92275a479793ba0c844e2f2ae5bf24407'},
+    'ui/ui.js': {'bd9f48e83434bd6ccd9200b3b53dc187cb4df253cd24664872099f502d4818ef'},
+    'ui/web_ui.py': {'d854e8a5ff702a27448acb0ae22be7e203da03c58557dce2bbf8a689c212af21'},
+    'ui-tests/test_hardening.py': {'d8db98761059457aa0ee8f33b47e782350999588abc3d2760d42a91afa9d6987'},
+})
+# Only named UI entry points pass into normal text inspection.
+UI_TEXT_PATHS = frozenset(('ui-tests/browser.cjs', 'ui/icon.svg', 'ui/install.cmd', 'ui/run.cmd', 'ui/start.cmd', 'ui/ui.html', 'ui/ui.js'))
+
 def _marker(text):
     key = '["\\\']?(?:' + '|'.join(sorted(PRIVATE_KEYS)) + ')["\\\']?'
     pattern = '(?<![A-Za-z0-9_-])' + key + '\\s*(?::|=|>)' + '|<' + key + '(?=\\s|/|>)' + '|^[ \\t]*\\[\\[?\\s*' + key + '(?=\\s*[\\].])' + '|^[ \\t]*' + key + '\\s*\\.[\\w.-]+\\s*='
@@ -247,7 +295,7 @@ def _check_blob(name, raw, mode):
     path = PurePosixPath(name)
     if name in {'.githooks/pre-commit', '.githooks/pre-push'} and mode != '100755':
         return 'non_executable_hook'
-    if mode not in {'100644', '100755'} or not name or name.startswith('/') or ('\\' in name) or any((ord(c) < 32 or ord(c) == 127 for c in name)) or any((p in {'', '.', '..'} for p in name.split('/'))) or any((part.lower() in PRIVATE_PARTS for part in path.parts)) or (path.suffix.lower() in PRIVATE_SUFFIXES) or path.name.lower().startswith(('.env', 'credentials', '_'.join(('client', 'secret')), 'token')):
+    if mode not in {'100644', '100755'} or not name or name.startswith('/') or ('\\' in name) or any((ord(c) < 32 or ord(c) == 127 for c in name)) or any((p in {'', '.', '..'} for p in name.split('/'))) or any((part.lower() in PRIVATE_PARTS for part in path.parts)) or (path.suffix.lower() in PRIVATE_SUFFIXES) or path.name.lower() in {'migration-hashes.json', 'identity-crosswalk.json', 'mailbox.txt', '.installation'} or path.name.lower().startswith(('.env', 'credentials', '_'.join(('client', 'secret')), 'token')):
         return 'private_path_or_mode'
     if len(raw) > MAX_BLOB:
         return 'oversize_blob'
@@ -255,7 +303,7 @@ def _check_blob(name, raw, mode):
         return 'secret_or_binary_content'
     if name in SYNTHETIC_BINARIES:
         return None if hashlib.sha256(raw).hexdigest() == SYNTHETIC_BINARIES[name] else 'modified_synthetic_binary'
-    if path.suffix.lower() not in TEXT_SUFFIXES and path.name not in SAFE_NAMES:
+    if path.suffix.lower() not in TEXT_SUFFIXES and path.name not in SAFE_NAMES and name not in UI_TEXT_PATHS:
         return 'unrecognized_file_type'
     try:
         text = raw.decode('utf-8-sig')

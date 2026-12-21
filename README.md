@@ -1,119 +1,144 @@
-# Donation Receipts
+# קבלות לתרומות · v0.1.0-beta
 
-**Automated, local-first donation receipt management for Windows**
+**גרסת בטא ל־Windows x64** · [AGPL-3.0-only](LICENSE) · [הערות גרסה](ui/RELEASE_NOTES.md) · [רישיונות ותנאי הפצה](ui/THIRD_PARTY_NOTICES.md)
 
-![Python 3.14](https://img.shields.io/badge/Python-3.14-3776AB)
-![Windows PowerShell](https://img.shields.io/badge/Windows-PowerShell-2671BE)
-![Excel workbooks](https://img.shields.io/badge/Reports-Excel%20.xlsx-217346)
+מרכזים קבלות מ־Gmail ומקובצי PDF במחשב, בודקים את התרומות לפי שנת מס ומכינים תיק להגשה. אפשר לחבר כמה חשבונות של בני הבית ולראות דוח משותף, או להתחיל עם קובצי PDF בלבד. המערכת מחפשת גם הודעות הדורשות בירור, שומרת את המקור ומאפשרת לחזור על בדיקות התאריך, הסכום, האישור והכפילויות.
 
-Collect donation receipt PDFs from configured Gmail mailboxes and a local inbox, review uncertain matches, and publish Hebrew right-to-left Excel workbooks. Gmail access uses read-only OAuth. Receipt files, reports, and operating state stay under the operator's control. Normal operation runs without AI services.
+**היישום פועל במחשב Windows שלכם.** הוא נפתח בדפדפן ואינו שולח את התיק לרשות המסים. כל צילומי המסך כאן מציגים נתוני דוגמה.
 
-## Choose a path
+![סקירה שנתית עם בחירת שנת מס, מקורות התרומות והקבלות](ui/help/dashboard.png)
 
-| If you want to… | Start here |
-| --- | --- |
-| Install and create a user | [Getting started](docs/GETTING_STARTED.md) |
-| Run annual or incremental processing, recover a run, or schedule Windows tasks | [Operations](docs/OPERATIONS.md) |
-| Understand data flow, report types, evidence, and boundaries | [Architecture](docs/ARCHITECTURE.md) |
-| Understand tests, specifications, AI collaboration, and review gates | [Development](docs/DEVELOPMENT.md) |
+## הורדה והפעלה ראשונה
 
-## Product capabilities
+1. פתחו את [דף הגרסה](https://github.com/Ouriel91/donation-receipts/releases/tag/v0.1.0-beta) במאגר והורידו את `DonationReceipts-v0.1.0-beta.zip` ואת קובץ הביקורת `.sha256` עבור Windows x64. אם כבר קיבלתם את חבילת הבטא, התחילו ממנה. בדקו את הערך של Get-FileHash ב־PowerShell מול קובץ הביקורת.
+2. לחצו על הקובץ בלחצן ימני ובחרו **חלץ הכול**. פתחו את התיקייה שחילצתם וחפשו בה את `install.cmd` ואת `start.cmd`. בחרו תיקייה מקומית פרטית מחוץ ל־OneDrive גם ליישום וגם לנתונים. אל תפעילו מתוך הארכיון.
+3. התקינו [Python 3.14 בגרסת 64 סיביות ל־Windows](https://www.python.org/downloads/windows/) עם מפעיל `py`. הגרסה שנבדקה היא 3.14.5.
+4. לחצו פעמיים על `install.cmd` והמתינו לסיום ההתקנה. דרוש חיבור לאינטרנט.
+5. הפעילו את **`start.cmd`**. השאירו את חלון התוכנה פתוח בזמן העבודה. אם סגרתם את הדפדפן, הפעילו שוב את אותו הקובץ כדי לחזור לממשק.
 
-- **Collect from multiple mailboxes.** Each local user scope owns its account bindings, receipt PDFs, workbooks, and operating state. Users can also submit PDFs through a manual inbox.
-- **Extract and review evidence.** PDF text extraction, Hebrew normalization, identifier checks, and conservative deduplication help organize eligible sources. Registry identity and Section 46 evidence have separate checks. Ambiguous items stay visible for review.
-- **Publish traceable reports.** PRIMARY covers accepted Gmail PDFs. MANUAL covers accepted local PDFs. COMBINED brings their annual publications together with source provenance. POTENTIAL lists Gmail candidates by arrival year in a separate review workbook.
-- **Resume recurring work.** ProductDelta uses private checkpoints and pending queues. An operator can register a Windows task once coverage and OAuth are established.
+### איפה נשמרים הנתונים?
 
-```mermaid
-flowchart TB
-    Entry["PowerShell launcher or Python CLI"] --> Scope["User scope and Product coordinator"]
-    Scope --> Intake["Gmail PDF and manual PDF intake"]
-    Scope --> Discovery["Gmail candidate discovery"]
-    Scope --> State[("Private checkpoints and run records")]
-    Intake --> Evidence["PDF extraction, normalization and evidence checks"]
-    Reference["Registry and Section 46 evidence"] --> Evidence
-    Evidence --> Publish["Deduplication and financial publication"]
-    Publish --> Books[("PRIMARY, MANUAL and COMBINED")]
-    Discovery --> Potential[("POTENTIAL review workbook")]
-```
+בהפעלה הראשונה פתחו את **הדרכת משתמשים**, בדקו את המיקום המוצע ובחרו **יצירת תיקייה והמשך**. לבחירת מיקום אחר הזינו נתיב קצר לתיקייה חדשה באזור הפרטי שלכם בכונן NTFS מקומי, מחוץ לתיקיית התוכנה ולתיקיות מסונכרנות.
 
-Verify extracted fields, duplicate decisions, and Section 46 evidence against the sources before tax use. Keep original PDFs and protect the local data directories.
+בתיקיית הנתונים נשמרים הקבלות, הדוחות, תיקי ההגשה, הרשאות החשבונות, מאגר העמותות ומצב הסריקות. בחרו **דוחות וייצוא** כדי לראות את המיקומים ולפתוח את התיקיות. היישום אינו מצפין את הקבצים. שמרו את התיקייה ואת הגיבוי שלה במקום פרטי.
 
-### Synthetic fixture demonstration
+בהתקנה קיימת תגיעו לסקירה השנתית. הנתונים נשארים במקומם. לפני שדרוג גבו את הנתונים ואת ההגדרות ועדכנו רק את קובצי התוכנה באותו מיקום.
 
-The March worksheet of a COMBINED report, captured in Microsoft Excel, shows six of the seven fictional receipts generated for the demonstration. The Hebrew columns read from right to left. In the workbook, the blue links open the receipt PDF or its list of sources. All data and evidence shown come from fictional fixtures. [How the demonstration was produced](docs/DEVELOPMENT.md#portfolio-demonstration)
+**מגבלת בטא** ההתקנה נבדקה בפרופיל Windows אחד. שימוש בפרופיל Windows נוסף באותו מחשב טרם נבדק. אפשר לחבר כמה חשבונות Gmail באותו מרחב ביתי.
 
-![Synthetic COMBINED report in Excel showing the Hebrew right-to-left March worksheet and blue receipt PDF and source list links](docs/assets/synthetic-combined-excel.png)
+## המרחב הביתי והתיבות שלכם
 
-## Run on Windows
+המרחב הביתי הוא המקום במחשב שבו נשמרים הדוחות והקבלות של בני הבית. במסך **חשבונות Gmail** הזינו **שם המרחב** ו**שם בעל או בעלת המרחב**, ולחצו על **שמירת פרטי המרחב**. השמות מוצגים בראש המסכים.
 
-Use Git, Windows PowerShell, and CPython 3.14. Run commands from the checkout root.
+אחרי **אימות מול Google** פתחו **עריכת פרטי המרחב ובחירת תיבה ראשית**. בחרו את התיבה של בעל המרחב ולחצו על **שמירת פרטי המרחב**. אפשר להשאיר **ללא תיבה ראשית**. הבחירה אינה אוטומטית ואינה משנה הרשאות, סריקות או דוחות. התיבה שנבחרה מופיעה לצד בעל המרחב. שאר התיבות המורשות מוצגות בנפרד, וכך גם תיבות שממתינות לחיבור. אפשר לשנות אותם בלי להזיז קבצים או לשנות את החיבורים.
 
-```powershell
-git clone https://github.com/Ouriel91/donation-receipts.git
-Set-Location donation-receipts
-py -3.14 -m venv .venv
-.\.venv\Scripts\python.exe -m pip install -r requirements.txt -c requirements-dev-lock.txt
-.\.venv\Scripts\python.exe -m src.main --help
-```
+בעל המרחב הוא מי שמנהל את הקבלות במחשב. השם הוא לתצוגה בלבד. הוא אינו מקנה גישה לדואר של אדם אחר. כל בעל תיבה צריך להסכים לחיבור ולאשר אותו בעצמו ב־Google. כל מי שיכול להשתמש במרחב המקומי יכול לראות את הקבלות המשותפות.
 
-Create a user, bind each mailbox, place its Google Desktop OAuth client in the account directory, and bootstrap the registry before running either workflow. Use your own values in place of `sample` and the example dates. [Getting started](docs/GETTING_STARTED.md)
+בברירת המחדל הסקירה השנתית והדוח המאוחד כוללים את כל התיבות ואת ההעלאות הידניות. אפשר לבחור מקור בסקירה ולראות את השם ואת כתובת התיבה ליד הקבלה ובמרכז הבדיקה. סינון התצוגה אינו משנה את הדוח המאוחד. ניתוק תיבה מפסיק עדכונים ממנה ושומר את הקבלות שכבר נקלטו.
 
-### Annual Product
+## חיבור Gmail
 
-Choose this first when you want the reports for a specific financial year. The launcher runs across the user's configured accounts. To start recurring work afterward, inspect a ProductDelta plan and confirm its coverage before the first incremental run.
+**כל חשבון Google דורש הגדרה נפרדת**, גם כשבני זוג משתמשים באותה התקנה. כל אחד יוצר קובץ חיבור משלו מתוך החשבון שלו. אפשר לדלג על החיבור ולעבור ישירות [להעלאה ידנית](#manual).
 
-```powershell
-.\scripts\Run-DonationReceipts.ps1 -Action Product -User sample -Year 2026
-```
+1. בדקו בתמונת הפרופיל של Google שזו התיבה שתרצו לסרוק.
+2. פתחו את [ההגדרה האישית ב־Google](https://console.cloud.google.com/auth/overview/personal). צרו פרויקט במצב **Personal Mode**, בחרו **Desktop app**, אשרו את התנאים ולחצו על **Continue**.
+3. בחלון פרטי החיבור שנפתח בחרו **Download JSON**. שמרו את הקובץ במקום פרטי.
+4. פתחו את [Gmail API](https://console.cloud.google.com/apis/library/gmail.googleapis.com), ודאו שנבחר **אותו פרויקט** ולחצו על **Enable**. השימוש ב־[Standard Tier](https://developers.google.com/workspace/guides/quota-usage-tiers) חינם במסגרת המכסות, ללא חשבון חיוב בתשלום או כרטיס אשראי.
+5. ביישום פתחו **חשבונות Gmail**, הזינו את הכתובת הראשית, בחרו בקובץ שהורדתם ולחצו על **שמירת חשבון**.
+6. לצד החשבון השמור לחצו על **אימות מול Google**. בחרו את אותה כתובת ואשרו קריאה בלבד. בחזרה ביישום בדקו את הכתובת המאומתת ועדכנו את מאגר העמותות.
 
-### ProductDelta
+סיסמה מזינים רק באתר Google. אל תשתפו קובצי חיבור, אסימוני גישה או קישורים פרטיים לפתיחת היישום. [הפעלת Gmail API](https://console.cloud.google.com/apis/library/gmail.googleapis.com) · [הרשאת gmail.readonly](https://developers.google.com/workspace/gmail/api/auth/scopes).
 
-Choose this first when you want recurring processing across affected years. Start with a local plan. If it reports missing coverage, choose and review an explicit starting date before the first run. [Incremental-first setup](docs/GETTING_STARTED.md#incremental-first)
+![שמירת חשבון ואימות מול Google](ui/help/accounts.png)
 
-```powershell
-.\scripts\Run-DonationReceipts.ps1 -Action ProductDelta -User sample -Plan
-```
+## סריקה לשנת מס
 
-Once coverage is established for every account, run ProductDelta without a floor for ordinary recurring work.
+בחרו למעלה את **שנת המס**. פתחו **סריקת Gmail**, בחרו **סריקה שנתית מלאה** וסמנו תיבה אחת או את כל התיבות יחד. לחצו על **הצגת תכנית סריקה**. בדקו את השנה ואת החשבונות לפני הלחיצה על **אישור והפעלת סריקה**.
 
-```powershell
-.\scripts\Run-DonationReceipts.ps1 -Action ProductDelta -User sample
-```
+![בדיקת תכנית הסריקה לפני ההפעלה](ui/help/scan.png)
 
-For task registration, execution checks, manual intake, and recovery, see [Operations](docs/OPERATIONS.md).
+## עדכון שוטף של כל הבית
 
-## Developed with Claudex
+1. פתחו **סריקת Gmail** ובחרו **עדכון מצטבר**. כל התיבות המחוברות נבחרות יחד. אפשר לבחור תיבה אחת.
+2. לחצו על **הצגת תכנית סריקה**. ליד כל כתובת מופיעים תחילת הכיסוי וטווח החיפוש הצפוי לקבצים. התצוגה המקדימה אינה פונה ל־Gmail ואינה שומרת שינויים בסריקה.
+3. בדקו את הטווחים ולחצו על **אישור והפעלת סריקה**. אם תיבה חסרה, בדקו את החיבור ב**חשבונות Gmail** ולחצו על **אימות מול Google**.
 
-Claudex is the project's AI-assisted development workflow. Codex implements scoped changes, Claude independently reviews an identified revision, and the Orchestrator coordinates task handoffs and bounded correction rounds where enabled. The owner sets acceptance criteria and controls publication.
+בתיבה חדשה החיפוש מתחיל ב־1 בינואר השנה לפי אזור הזמן של התיבה, גם אם בסקירה נבחרה שנה אחרת. לכל תיבה נקודת המשך משלה. עדכון רגיל חוזר עד 48 שעות לאחור כדי לא לפספס הודעות וממשיך גם במעבר לשנה חדשה. סריקה שנתית לבדה אינה מרחיבה את הכיסוי השוטף לשנים קודמות.
 
-The public repository includes the workflow records, synthetic harnesses, and Agent Loop experiments. One supervised integration used fixed acceptance tests and a review tied to the candidate's source hash. The broader working infrastructure remains private, and general Live adapters remain gated pending isolation verification. [Development](docs/DEVELOPMENT.md)
+**לחיפוש היסטורי מתמשך** בחרו תיבה אחת, פתחו **הגדרות מתקדמות • הרחבת החיפוש לאחור** ובחרו תאריך מוקדם יותר. בדקו את התכנית לפני האישור. ההרחבה נשמרת לעדכונים הבאים של אותה תיבה. לחיפוש חד־פעמי בשנה קודמת בחרו **סריקה שנתית מלאה**.
 
-## Repository map
+![תכנית עדכון מצטבר עם טווח חיפוש נפרד לכל תיבה](ui/help/delta.png)
 
-```text
-src/main.py                 CLI dispatch and scope checks
-src/product.py              Annual Product and ProductDelta coordination
-src/sync.py, delta_sync.py  PRIMARY annual and incremental processing
-src/potential_receipts.py   Candidate discovery and review queue
-src/manual_receipts.py      Local PDF intake and review
-src/combined_report.py      Annual cross-source publication
-src/receipt_*.py            Extraction, metadata, summary, deduplication
-src/registry_*.py           Official registry import and refresh
-src/section46_*.py          Section 46 evidence and rechecks
-src/user_scope.py            User and account paths and ownership
-src/private_runtime.py      Atomic private I/O and locks
-src/private_git_guard.py    Publication safety audit
-scripts/                    Windows launcher and task preparation
-agent_loop/                 Experimental, separate development tooling
-tests/                      Synthetic and mocked verification
-docs/                       Guides, policies, and historical records
-```
+## בזמן סריקה
 
-User data is ignored by Git under `accounts/`, `receipts/`, `reports/`, and `runtime/`. The public `production-source-manifest.json` pins launcher-checked source bytes. It is distinct from an operator-managed installed inventory. See [Architecture](docs/ARCHITECTURE.md#privacy-and-publication-boundaries).
+בראש המסך מופיעים התיבה הפעילה, שלב העבודה והפעילות האחרונה. לפעמים Gmail מבקש להמתין לפני ניסיון חוזר. אפשר לעבור בין המסכים, לחפש בקבלות ולפתוח דוחות ו־PDF שכבר נשמרו. הדוחות עשויים להשתנות עד לסיום העדכון. במסך **דוחות וייצוא** בדקו את מועד השמירה של כל קובץ.
 
-## Limits
+אם סגרתם את הדפדפן, פתחו שוב את `start.cmd` כדי לחזור לאותה פעולה. השאירו את חלון התוכנה פתוח. המתינו לסיום הסריקה לפני שמירת שינויים, העלאת קבצים, הכנת תיק או הפעלת סריקה נוספת.
 
-There is no OCR fallback for image-only PDFs. Keyword discovery, PDF text readers, and metadata rules can miss or misclassify unusual documents; image attachments do not become PDF summary rows. Section 46 evidence may be unknown, stale, or ambiguous and is not a legal determination. ProductDelta coverage depends on trustworthy checkpoints or an operator-selected floor; periodic annual checks remain a safety net for delayed Gmail search indexing. A Windows task definition must be reviewed and activated by an operator. See [Operations](docs/OPERATIONS.md#troubleshooting-and-recovery).
+## מרכז בדיקה לפי תיבה
 
-This public repository contains source and synthetic tests. Real receipts, workbooks, and OAuth credentials stay in the operator's private environment.
+ב**מרכז בדיקה** בחרו **כל המקורות**, תיבת דואר או **העלאה ידנית**. ליד כל מקור מוצגים מספר המסמכים לבדיקה ומספר ההודעות הפתוחות. המסמכים עשויים לכלול שנים נוספות. ההודעות שייכות לשנה שנבחרה. הסינון נשמר גם במעבר להיסטוריה. ודאו שכתובת התיבה נכונה לפני פתיחת הודעה ושמרו את ההחלטה בשורה המתאימה.
+
+קבלה שהורדתם מהודעה אפשר להוסיף ב**העלאת קבלות ידנית**. אם ידוע מי תרם, הזינו את שם התורם. השם חל על כל הקבצים שנבחרו. לתורמים שונים העלו קבוצות נפרדות. השאירו את השדה ריק אם התורם אינו ידוע. השם נשמר כהערה פרטית במחשב ואינו משנה את ה־PDF, הדוחות או תיק ההגשה. לאחר הקליטה בדקו את הדוח המאוחד וסמנו את ההודעה בהתאם.
+
+## מה צריך לבדוק?
+
+במסך **מרכז בדיקה** יש שני סוגי פריטים.
+
+- **לבדיקה** — מסמך שכבר נמצא. פתחו את ה־PDF והשוו את הפרטים למקור לפני תיקון.
+- **הודעות לטיפול** — ההודעות עשויות לכלול קבלה על תרומה בקובץ מצורף או בקישור. פתחו את ההודעה המקורית ב־Gmail ובדקו את פרטי הקבלה. אם היא חסרה בדוח, הורידו את קובץ ה־PDF והוסיפו אותו דרך **העלאת קבלות ידנית**. ההודעה עצמה אינה נספרת כתרומה. אם הקבלה כבר בדוח בחרו **כבר קיים**. להודעה שאינה קשורה לתרומה בחרו **לא רלוונטי**. לחצו על **שמירה**. הודעות שטופלו זמינות ב**היסטוריה**.
+
+<a id="manual"></a>
+
+![בדיקת הודעות לפי תיבת המקור](ui/help/review.png)
+
+## העלאת קבלות ידנית
+
+העלאה ידנית משלימה את הסריקה ב־Gmail. אפשר להוסיף קבלה שהורדתם מהודעה, מאתר או מ־WhatsApp, וגם קובץ ששמרתם במחשב. בחרו את קובצי ה־PDF ולחצו על **קליטה ועדכון הדוח המאוחד**. בדקו שהקבלה מופיעה בדוח לשנת התרומה. רק לאחר קליטה מוצלחת חזרו אל **מרכז בדיקה** ← **הודעות לטיפול**, בחרו **נקלט** ולחצו על **שמירה**.
+
+![הוספת קובצי PDF להשלמת הסריקה](ui/help/upload.png)
+
+## אוטומציה ועדכונים
+
+בתפריט הראשי בחרו **אוטומציה ועדכונים**. השלימו עדכון מצטבר ראשון לכל תיבה. התזמון כבוי בהתקנה חדשה. בחרו שעה מקומית ובדקו את רשימת התיבות לפני אישור ההפעלה. התזמון כולל גם תיבות שתאשרו בעתיד. לכל תיבה נשמרת נקודת המשך נפרדת. אפשר לשנות שעה, להשבית ולרענן. אם נדרשת תצוגה מקדימה עברו לסריקת Gmail והשלימו אותה.
+
+המסך קורא את מצב המשימה ב־Windows. מפורטים המועד הבא, התוצאה האחרונה, פריטים ממתינים, בעיות אימות ושלב העבודה בזמן ריצה. פתחו פרטים מתקדמים כדי לבדוק את שם המשימה, קובץ ההפעלה, התיקיות ויומן השלבים המסונן. כאשר ההגדרות אינן תואמות, בדקו את המשימה במתזמן של Windows לפני שינוי כלשהו.
+
+![תזמון לדוגמה והודעת אימות](ui/help/automation.png)
+
+**המשתמש שהפעיל את התזמון חייב להישאר מחובר ל־Windows.** אפשר לנעול את המסך ולסגור את הדפדפן ואת חלון היישום. יציאה מהחשבון מונעת הפעלה במועד. מחשב כבוי אינו מריץ משימות. Windows מוגדר לנסות להשלים הפעלה שהוחמצה. השלמה זו טרם נבדקה בהפעלה חיה. אין להפעיל שני תזמונים לאותו מרחב.
+
+הסריקה לא תפתח מסך הסכמה. אם נדרש אימות, בחרו **אימות מול Google** בתיבה שצוינה ובדקו שהכתובת תואמת. בחירה בחשבון שגוי משאירה את ההרשאה הקודמת במקומה. לאחר תיקון החיבור הפעילו עדכון מצטבר ובדקו את הדוח המשולב.
+
+## מהדוח המאוחד לתיק הגשה
+
+ב**סקירה שנתית** בחרו שנה ומקור. הדוח המאוחד כולל כל תרומה פעם אחת. אומדן הזיכוי התיאורטי ליחיד מחושב לכל משק הבית לשנים 2020–2026 לפי התרומות המאושרות למועד התרומה. הוא אינו קביעה של זכאות או החזר. מחוץ לשנים המאומתות לא מוצג אומדן. [כללים ומקורות](ui/TAX_RULES.md)
+
+משנת 2026 פתחו את **סקירה שנתית** ובחרו **בדיקת תרומות שדורשות טיפול**. בעמודה **דיווח דיגיטלי** תראו אם **זוהה מספר דיווח**. כל עוד לא בדקתם, המצב הוא **נדרש אימות**, גם כשאין מספר. השוו את התאריך, העמותה והסכום ל[אזור האישי של רשות המסים](https://www.gov.il/he/service/personal_area_taxes). פתחו את המצב, בחרו **אומת באזור האישי** רק לאחר התאמה ולחצו על **שמירה**. תיבת המקור אינה מוכיחה את זהות התורם. היעדר מספר אינו פוסל קבלה ואינו משנה את האומדן. אין גישה אוטומטית לאזור האישי.
+
+1. ודאו שנבחרה שנת המס הרצויה ולחצו על **הכנת תיק להגשה**.
+2. בדקו למי שייכת כל קבלה והסירו את הסימון מקבלות שאינן מיועדות להגשה הזו.
+3. לחצו על **יצירת תיק חדש** ואז על **פתיחת התיקייה**.
+
+![בחירת הקבלות שייכללו בתיק](ui/help/submit.png)
+
+כל יצוא יוצר תיק חדש בתוך תיקיית שנת המס. שם התיק כולל את שנת המס, תאריך ושעת ההכנה ומזהה קצר. אפשר להכין שוב תיק לאותה שנה בלי לדרוס תיק קודם.
+
+פתחו תחילה את **`README.txt`**. בדוח Excel מופיעות כל תרומות השנה והבחירה להגשה. הקישורים מובילים לקבלות שהועתקו. כדי לשמור על הקישורים בהעברה למחשב אחר, העתיקו את התיק בשלמותו.
+
+**לפני מסירה** בדקו את הקבצים בתיקיית **להגשה** וצרפו רק את הנדרש. המסמכים לבירור נשמרים בנפרד. פרטי אישורים היסטוריים מצורפים כשיש מידע זמין.
+
+### חזרה לתיק קודם
+
+במסך **דוחות וייצוא** חפשו את **היסטוריית הגשות**. בכל שורה מופיעים שנת המס, מועד ההכנה, מספר הקבלות שנבחרו והסכום המוכר שנבחר. לחצו על **פתיחת התיקייה** בשורה המתאימה. הרשימה כוללת את כל השנים. הכנת תיק אינה אישור על הגשה לרשות המסים.
+
+![תיקים משנות מס שונות ופתיחה מחדש של יצוא קודם](ui/help/history.png)
+
+## עזרה נוספת
+
+[מדריך מפורט לממשק](ui/LOCAL_UI.md) · [תיעוד טכני למשתמשי שורת הפקודה](ui/CLI.md)
+
+
+## Development and maintenance
+
+The Windows UI release lives in [ui](ui/README.md). Use its installer and launcher in that folder. The root Python tree, [earlier CLI guide](LEGACY_CLI.md), [test harness](harness/), [agent loop](agent_loop/) and existing CI remain available for maintenance. Keep the two Python environments separate. Run the UI regression tests with the UI directory as the working directory. Never package a checkout or a configured installation.

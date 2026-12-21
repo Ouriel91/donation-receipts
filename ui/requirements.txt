@@ -1,0 +1,2 @@
+# Windows x64 / Python 3.14. Direct and transitive pins are in the hashed lock.
+-r requirements-lock.txt
