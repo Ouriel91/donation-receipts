@@ -2,7 +2,7 @@
 
 [AGPL-3.0-only](LICENSE) applies to original project code within the owner's licensing authority. Keep the license, copyright and warranty notices with copies. Mark modifications and their dates. Supply complete corresponding source when required, including necessary build and installation scripts. When section 13 applies to a modified network version, prominently offer corresponding source to interacting users at no charge. Private user records and credentials are outside the source package.
 
-The [source for this version](https://github.com/Ouriel91/donation-receipts/tree/v0.1.0-beta/ui) includes the installer and hash-locked requirements. [Dependency inventory](DEPENDENCIES.md) lists the 40 separately installed packages, versions and upstream links. Their authors retain their respective rights. No wheels, native libraries, model weights, interpreter, fonts or registry snapshot are distributed in this archive.
+The source in this source archive includes the installer and hash-locked requirements. [Dependency inventory](DEPENDENCIES.md) lists the 40 separately installed packages, versions and upstream links. Their authors retain their respective rights. No wheels, native libraries, model weights, interpreter, fonts or registry snapshot are distributed in this archive.
 
 ## PDF processing
 

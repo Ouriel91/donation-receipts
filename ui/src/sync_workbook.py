@@ -1493,7 +1493,7 @@ def copy_cell_style(source, target):
 
 
 
-def sync_approved_identifiers(entries, rows, state, assignments, *, year, legacy=False):
+def sync_approved_identifiers(entries, rows, state, assignments, *, year, legacy=False, corrected=None):
     """Publish explicitly reviewed PDF identifier changes to existing rows.
 
     Updates are keyed by content SHA through the current publication index,
@@ -1588,8 +1588,10 @@ def sync_approved_identifiers(entries, rows, state, assignments, *, year, legacy
 
     # No writes until the complete approval set has passed all conflict checks.
     updated = 0
-    for cell, new, entry, label, changed in planned.values():
+    for (donation_id, _), (cell, new, entry, label, changed) in planned.items():
         if changed:
+            if corrected is not None:
+                corrected.add(donation_id)
             cell.value = new or None
             if isinstance(new, str) and new:
                 cell.data_type = 's'
@@ -1770,6 +1772,8 @@ def enrich_candidates(wb, entries, rows, additions, root, live, config, stage, o
                         entry['historical_section46_applied'] = applied_proof
                         if review_counts is not None:
                             review_counts['staged'] += 1
+                            if 'corrected' in review_counts:
+                                review_counts['corrected'].add(key)
             audit_identity = ([audit[number][2], audit[number][4], *audit[number][6:9]] if number in audit else None)
             if number in audit and entry.get('identity_audit') != audit_identity:
                 record = audit[number]
@@ -1804,7 +1808,7 @@ def enrich_candidates(wb, entries, rows, additions, root, live, config, stage, o
         result.close()
 
 
-def apply_verified_table_amounts(entries, rows, state, receipts_base, year):
+def apply_verified_table_amounts(entries, rows, state, receipts_base, year, *, corrected=None):
     """Apply source-proven parser repairs only to untouched owned amount cells.
 
     The catalog keeps the old/new evidence through interrupted publications;
@@ -1854,13 +1858,15 @@ def apply_verified_table_amounts(entries, rows, state, receipts_base, year):
             cell.value = float(new)
             entry.setdefault('managed', {})[label] = cell.value
             updated += 1
+            if corrected is not None:
+                corrected.add(key)
         item['metadata']['amount'] = fresh.amount
         item['metadata']['payment_total_verified'] = True
     return updated
 
 
 
-def apply_verified_tax_layout(entries, rows, state, receipts_base, year):
+def apply_verified_tax_layout(entries, rows, state, receipts_base, year, *, corrected=None):
     """Fill a genuinely blank managed tax field with source-proven evidence.
 
     Do not change a nonempty field, an approved blank, a comment, formula,
@@ -1917,6 +1923,8 @@ def apply_verified_tax_layout(entries, rows, state, receipts_base, year):
             cell.data_type = 's'
             entry.setdefault('managed', {})[label] = cell.value
             updated += 1
+            if corrected is not None:
+                corrected.add(key)
         apply_tax_layout_metadata(item, value)
     return updated
 

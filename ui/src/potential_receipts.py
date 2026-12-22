@@ -359,16 +359,20 @@ def _scoped_report(before, address, account):
         raise
 
 
-def _scan(messages, query, sheet, address, account=None, *, pending=None):
+def _scan(messages, query, sheet, address, account=None, *, pending=None, metrics=None):
     seen = {key for key, source in sheet.iter_rows(min_row=2, min_col=8, max_col=9, values_only=True)
             if source == account}
     added = 0
     from src.logger import emit
     pending_keys = set(pending or ())
     checked = 0
+    inspected = set()
 
     def inspect(key):
         nonlocal checked, added
+        inspected.add(key)
+        if metrics is not None:
+            metrics['messages_checked'] = len(inspected)
         checked += 1
         if checked == 1 or checked % 25 == 0:
             emit('GMAIL', 'batch', messages_scanned=checked-1)
@@ -446,7 +450,7 @@ def _recover_queue_rows(sheet, snapshot, expected, account):
     return restored
 
 
-def run_discovery(accounts_dir, reports_dir, account, year, *, delta=False, now=None, scoped=False, runtime=None, lock_owner=None, initial_floor=None):
+def run_discovery(accounts_dir, reports_dir, account, year, *, delta=False, now=None, scoped=False, runtime=None, lock_owner=None, initial_floor=None, metrics=None):
     if runtime is not None and not scoped:
         raise DiscoveryError('private_checkpoint_requires_account_scope')
     legacy, path = _report_paths(reports_dir, account, year)
@@ -590,8 +594,12 @@ def run_discovery(accounts_dir, reports_dir, account, year, *, delta=False, now=
             query = (f'after:{int(start.timestamp()) - 1} before:{int(end.timestamp())} {_SEARCH}'
                      if start < end else None)
             added = (_scan(users.messages(), query, sheet, address, account if scoped else None,
-                           **({'pending': pending} if private_path is not None else {}))
+                           **({'pending': pending, 'metrics': metrics} if private_path is not None else {}))
                      if query is not None or pending else 0)
+            if metrics is not None:
+                metrics['open_candidates'] = len({key for status,key,source in sheet.iter_rows(
+                    min_row=2, min_col=7, max_col=9, values_only=True)
+                    if source == account and status == _STATUSES[0] and key})
             sheet.auto_filter.ref = f'A1:{last_column}{sheet.max_row}'
             if private_path is None:
                 if query is not None:

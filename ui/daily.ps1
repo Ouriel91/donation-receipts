@@ -21,8 +21,14 @@ if ($current) {
         if ($id -notlike 'S-1-*') {
             $id = ([Security.Principal.NTAccount]::new($id)).Translate([Security.Principal.SecurityIdentifier]).Value
         }
-        if ($current.Triggers.Count -ne 1 -or $current.Triggers[0].DaysInterval -ne 1 -or
-            !$current.Triggers[0].Enabled -or $current.Settings.DisallowStartIfOnBatteries -or
+        $daily = @($current.Triggers | Where-Object { $_.DaysInterval -eq 1 })
+        $login = @($current.Triggers | Where-Object { $_.CimClass.CimClassName -eq 'MSFT_TaskLogonTrigger' })
+        $legacy = $current.Triggers.Count -eq 1 -and !$daily[0].Repetition.Interval
+        if (!$legacy -and ($current.Triggers.Count -ne 2 -or $login.Count -ne 1 -or !$login[0].Enabled -or
+            $login[0].UserId -notin @($identity,$id) -or $daily[0].Repetition.Interval -ne 'PT30M' -or
+            $daily[0].Repetition.Duration -ne 'PT23H59M')) { throw 'Unexpected recovery configuration' }
+        if ($daily.Count -ne 1 -or
+            !$daily[0].Enabled -or $current.Settings.DisallowStartIfOnBatteries -or
             $id -ne [Security.Principal.WindowsIdentity]::GetCurrent().User.Value -or
             $current.Principal.LogonType -ne 'Interactive' -or $current.Principal.RunLevel -ne 'Limited' -or
             $current.Settings.MultipleInstances -ne 'IgnoreNew' -or !$current.Settings.StartWhenAvailable -or
@@ -34,6 +40,10 @@ if ($env:DR_ACTION -eq 'enable') {
     if ($conflict -or !(Test-Path -LiteralPath $env:DR_PYTHON -PathType Leaf)) { throw 'Conflict or missing runtime' }
     $at = [datetime]::ParseExact($env:DR_AT,'HH:mm',[Globalization.CultureInfo]::InvariantCulture)
     $trigger = New-ScheduledTaskTrigger -Daily -At $at
+    $pattern = New-ScheduledTaskTrigger -Once -At $at -RepetitionInterval (New-TimeSpan -Minutes 30) -RepetitionDuration (New-TimeSpan -Hours 23 -Minutes 59)
+    $trigger.Repetition = $pattern.Repetition
+    $trigger = @($trigger, (New-ScheduledTaskTrigger -AtLogOn -User $identity))
+    $legacy = $false
     if ($current) {
         Set-ScheduledTask -TaskName $name -TaskPath '\' -Trigger $trigger | Out-Null
         Enable-ScheduledTask -TaskName $name -TaskPath '\' | Out-Null
@@ -51,12 +61,15 @@ if ($current -or $env:DR_ACTION -eq 'enable') {
     $info = $current | Get-ScheduledTaskInfo
 }
 $enabled = [bool]($current -and $current.State -ne 'Disabled' -and $current.Settings.Enabled)
+$daily = $current.Triggers | Where-Object { $_.DaysInterval -eq 1 } | Select-Object -First 1
 @{
+    legacy = [bool]$legacy
+    boundary = if ($daily) { ([datetime]$daily.StartBoundary).ToString('yyyy-MM-dd',[Globalization.CultureInfo]::InvariantCulture) } else { $null }
     exists = [bool]$current
     running = [bool]($current.State -eq 'Running')
     enabled = $enabled
     conflict = [bool]$conflict
-    time = if ($current) { ([datetime]$current.Triggers[0].StartBoundary).ToString('HH:mm') } else { '09:00' }
+    time = if ($daily) { ([datetime]$daily.StartBoundary).ToString('HH:mm') } else { '09:00' }
     next = if ($enabled -and $info.NextRunTime) { $info.NextRunTime.ToString('dd/MM/yyyy HH:mm',[Globalization.CultureInfo]::InvariantCulture) } else { $null }
     last = if ($info.LastRunTime.Year -gt 2000) { $info.LastRunTime.ToString('dd/MM/yyyy HH:mm',[Globalization.CultureInfo]::InvariantCulture) } else { $null }
     code = if ($info.LastRunTime.Year -gt 2000) { $info.LastTaskResult } else { $null }

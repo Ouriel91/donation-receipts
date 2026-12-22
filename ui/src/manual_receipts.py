@@ -194,7 +194,7 @@ def _manual_reports(reports):
 
 
 def run_manual(scope, year=None, *, fresh=False, decisions=None, retry_review=False,
-               retry_documents=(), all_affected=False, lock_owner=None):
+               retry_documents=(), all_affected=False, lock_owner=None, review_targets=None):
     requested_year = year
     if year is None:
         if not all_affected or fresh or decisions:
@@ -222,7 +222,7 @@ def run_manual(scope, year=None, *, fresh=False, decisions=None, retry_review=Fa
         _recover_catalog(intake, catalog, catalog_path)
         retried = _retry_review(base, year, intake, intake_path, catalog, retry_documents) if retry_review else 0
         processed, duplicates = 0, 0
-        for source in () if retry_documents else sorted(inbox.iterdir()):
+        for source in () if retry_documents or review_targets is not None else sorted(inbox.iterdir()):
             if source.suffix.lower() != '.pdf' or not safe_path(source).is_file():
                 continue
             identity = _submission_identity(source)
@@ -289,7 +289,7 @@ def run_manual(scope, year=None, *, fresh=False, decisions=None, retry_review=Fa
             source.unlink()
 
         _recover_catalog(intake, catalog, catalog_path)
-        cleaned = _reconcile_review(base, intake, catalog)
+        cleaned = _reconcile_review(base, intake, catalog) if review_targets is None else 0
         if fresh:
             for key, entry in catalog['documents'].items():
                 meta = effective_metadata(entry)
@@ -309,7 +309,7 @@ def run_manual(scope, year=None, *, fresh=False, decisions=None, retry_review=Fa
                     _refresh_identifiers(entry, refreshed, year)
             atomic_json(catalog_path, catalog)
         from src.sync_state import stage_saved_table_amounts
-        if not retry_documents:
+        if not retry_documents and review_targets is None:
             stage_saved_table_amounts(catalog, scope.receipts, 'manual', None, {year})
         atomic_json(catalog_path, catalog)
         from src.sync import publish
@@ -331,7 +331,7 @@ def run_manual(scope, year=None, *, fresh=False, decisions=None, retry_review=Fa
             counts.update(publish(scope.receipts, scope.reports, scope.accounts, 'manual', tax_year,
                                   scope.runtime, public_registry=scope.registry, user=scope.user,
                                   identity_scope=f'{scope.user}/manual', prepared_catalog=(catalog_path, catalog),
-                                  manual_review=review_items, report_stamps=report_stamps))
+                                  manual_review=review_items, report_stamps=report_stamps, review_targets=review_targets))
         counts['manual_review'] = sum(item['stage'] == 'review' for item in review_items.values())
         counts['manual_review_copies_removed'] = cleaned
         counts.update(manual_ingested=processed, manual_duplicates=duplicates, manual_review_promoted=retried)

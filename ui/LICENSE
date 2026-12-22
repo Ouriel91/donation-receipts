@@ -1,4 +1,4 @@
-Donation Receipts v0.1.0-beta
+Donation Receipts v0.1.1-beta
 SPDX-License-Identifier: AGPL-3.0-only
 
 Copyright (C) 2026 Donation Receipts project copyright holders
@@ -6,7 +6,7 @@ Copyright (C) 2026 Donation Receipts project copyright holders
 The project owner licenses the original project code for which the owner
 holds the necessary rights under the GNU Affero General Public License,
 version 3 only, as published by the Free Software Foundation. This release
-includes changes dated 21 December 2026. Third-party works and contributions
+includes changes dated 21 and 22 December 2026. Third-party works and contributions
 outside the owner's licensing authority retain their respective terms.
 No rights in external dependencies, personal data or receipts are granted
 by this notice.

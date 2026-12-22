@@ -12,6 +12,9 @@ import web_ui
 
 class Tests(unittest.TestCase):
     def setUp(self):
+        refresh = patch.object(daily.registry_sync, 'refresh', return_value={'status':'not_due'})
+        self.addCleanup(refresh.stop)
+        refresh.start()
         temp=tempfile.TemporaryDirectory(dir=os.environ.get('DR_TEST_TEMP'))
         self.addCleanup(temp.cleanup)
         self.scope=UserScope.open('local',Path(temp.name).resolve())
@@ -130,9 +133,10 @@ class Tests(unittest.TestCase):
 
     def test_run_bound_worker(self):
         scope=self.scope
-        with patch.object(daily.installation,'require_root',return_value=scope.project),patch.object(daily,'task',return_value=dict(enabled=True,conflict=False)),patch.object(daily,'execute',return_value=0) as worker:
+        with patch.object(daily.installation,'require_root',return_value=scope.project),patch.object(daily,'task',return_value=dict(enabled=True,conflict=False,time="09:00")),patch.object(daily,'execute',return_value=0) as worker:
             self.assertEqual(daily.main(daily.binding(scope)),0)
-            worker.assert_called_once_with(scope)
+            worker.assert_called_once()
+            self.assertEqual(worker.call_args.args,(scope,))
 
     def test_schedule_binding(self):
         with patch.object(daily.installation,'require_root',return_value=self.scope.project),patch.object(daily,'task') as status:

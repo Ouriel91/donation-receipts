@@ -121,3 +121,33 @@ def configure(value):
         root.rename(target)
         new_bytes(CONFIG,pending.read_bytes())
         return require_root()
+
+
+def create_shortcut():
+    # Save to a unique staging path. File.Move refuses to replace any destination.
+    script = r'''
+    $ErrorActionPreference = 'Stop'
+    $desktop = [Environment]::GetFolderPath('DesktopDirectory')
+    $target = Join-Path $desktop ("Donation Receipts - " + $env:DR_INSTALL_ID + ".lnk")
+    $staged = Join-Path $desktop ([guid]::NewGuid().ToString() + ".lnk")
+    $link = (New-Object -ComObject WScript.Shell).CreateShortcut($staged)
+    $link.TargetPath = Join-Path $env:DR_INSTALL_DIR 'start.cmd'
+    $link.WorkingDirectory = $env:DR_INSTALL_DIR
+    try {
+        $link.Save()
+        [IO.File]::Move($staged, $target)
+    } finally {
+        [IO.File]::Delete($staged)
+    }
+    '''
+    powershell = Path(os.environ['SystemRoot'])/'System32/WindowsPowerShell/v1.0/powershell.exe'
+    subprocess.run([powershell, '-NoProfile', '-NonInteractive', '-Command', script],
+                   env=dict(os.environ, DR_INSTALL_DIR=str(APP), DR_INSTALL_ID=ID[:12]),
+                   capture_output=True, check=True)
+
+
+if __name__ == '__main__':
+    try:
+        create_shortcut()
+    except (OSError, subprocess.CalledProcessError):
+        raise SystemExit(1)

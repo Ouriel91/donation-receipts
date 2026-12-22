@@ -164,7 +164,8 @@ def discovery_signature(scope, selected, inspected):
 
 
 def run_product(scope, provider_factory, *, year=None, account=None, plan=False, initial_floor=None,
-                now=None, expected=None, annual_targets=None, on_step=None, lock_owner=None):
+                now=None, expected=None, annual_targets=None, on_step=None, on_result=None, lock_owner=None,
+                scheduled_accounts=None):
     from src.providers.gmail_auth import auth_code
     incremental = year is None
     workflow = 'product_delta' if incremental else 'product'
@@ -176,6 +177,14 @@ def run_product(scope, provider_factory, *, year=None, account=None, plan=False,
             raise SyncError('authentication_required', 'Connect the mailbox before discovery')
         selected = [account] if account is not None else connected
         inspected = _delta_plan(scope, connected, now, initial_floor, account=account)
+        if scheduled_accounts is not None:
+            ready = [(source, entry) for source, entry in zip(selected, inspected['accounts'], strict=True)
+                     if not entry['initializing'] and not entry['extended']]
+            selected = [source for source, _ in ready]
+            if not selected or selected != scheduled_accounts:
+                raise SyncError('stale_preview', 'Scheduled accounts changed')
+            inspected['accounts'] = [entry for _, entry in ready]
+            inspected['account_count'] = len(selected)
         # Bind the UI confirmation to mailbox identities, floors and discovery state.
         signature = discovery_signature(scope, selected, inspected)
         if expected is not None and signature != expected:
@@ -211,11 +220,13 @@ def run_product(scope, provider_factory, *, year=None, account=None, plan=False,
         coverage = []
         with track_run(scope.runtime, workflow, run_scope, coverage=coverage) as (stages, _):
             stages['steps'] = {}
-            before_reports = read_run_state(scope.runtime)['reports']
             summary = {'user': scope.user, 'account_count': len(accounts), 'stages': stages['steps']}
 
             def persist():
                 stamp_running_progress(scope.runtime, workflow, run_scope, stages, coverage)
+                if on_result:
+                    name = next(reversed(stages['steps']))
+                    on_result(name, stages['steps'][name])
 
             def step(name, operation, *, reference=None, pending_keys=()):
                 if on_step is not None:
@@ -239,14 +250,18 @@ def run_product(scope, provider_factory, *, year=None, account=None, plan=False,
                     status = ('interrupted' if not isinstance(exc, Exception) else
                               'retryable' if retry else 'failed')
                     stages['steps'][name] = {'status': status, 'reason': _controlled_error(exc)}
+                    persist()
                     if retry:
-                        persist()
                         return
                     if not isinstance(exc, Exception):
                         raise
                     summary['status'] = 'failed'
                     summary['reason'] = _controlled_error(exc)
                     raise ProductFailure(summary) from exc
+                years_changed = sorted(int(k[-4:]) for k in result if re.fullmatch(r'changed_year_[0-9]{4}', k))
+                if years_changed:
+                    result = {k:v for k,v in result.items() if not k.startswith('changed_year_')}
+                    result['changed_years'] = years_changed
                 if reference and reference not in coverage:
                     coverage.append(reference)
                 count = sum(result.get(key, 0) for key in pending_keys)
@@ -284,13 +299,14 @@ def run_product(scope, provider_factory, *, year=None, account=None, plan=False,
                     continue
                 for arrival in arrival_years:
                     def potential():
+                        metrics = {'messages_checked': 0}
                         added = run_discovery(scope.accounts, scope.reports, source, arrival,
                                               delta=incremental, scoped=True, runtime=scope.runtime,
-                                              now=now, lock_owner=owner, initial_floor=potential_floor)
+                                              now=now, lock_owner=owner, initial_floor=potential_floor, metrics=metrics)
                         path = safe_path(scope.runtime / f'potential-{source}-{arrival}.json')
                         state = json.loads(path.read_bytes())
-                        return {'added': added, 'checkpoint': state['checkpoint'], 'pending': len(state['pending'])}
-                    step(f'{prefix}_potential_{arrival}', potential, pending_keys=('pending',),
+                        return {**metrics, 'added': added, 'checkpoint': state['checkpoint'], 'pending': len(state['pending'])}
+                    step(f'{prefix}_potential_{arrival}', potential, pending_keys=('pending','open_candidates'),
                          reference=f'potential-{source}-{arrival}.json')
                     if stages['steps'][f'{prefix}_potential_{arrival}'].get('reason') in ('authentication_required','mailbox_mismatch'):
                         break
@@ -312,27 +328,17 @@ def run_product(scope, provider_factory, *, year=None, account=None, plan=False,
                     result = run_combined(scope, tax_year, lock_owner=owner)
                     after = digest(path.read_bytes()) if path.is_file() else None
                     return {**result, 'publication_recovered': bool(recovering),
+                            'reports_checked': int('combined_donations' in result),
                             'reports_updated': int(after != before),
-                            'unchanged_reports': int(after is not None and after == before)}
-                step(f'combined_{tax_year}', combined, pending_keys=('combined_pending',))
-            after_reports = read_run_state(scope.runtime)['reports']
-            changed_years = set()
-            unchanged = 0
-            for name, report in after_reports.items():
-                parts = name.split('/')
-                if (len(parts) != 3 or parts[0] not in {*accounts, 'manual', 'combined'}
-                        or not re.fullmatch(r'[0-9]{4}', parts[1])
-                        or int(parts[1]) not in years
-                        or name != annual_report(scope.reports, parts[0], int(parts[1])).relative_to(scope.reports).as_posix()):
-                    continue
-                prior = before_reports.get(name, {})
-                if prior.get('content_digest') != report.get('content_digest'):
-                    changed_years.add(int(parts[1]))
-                elif prior.get('workbook_sha256') == report.get('workbook_sha256'):
-                    path = safe_path(scope.reports / name)
-                    unchanged += int(path.is_file() and digest(path.read_bytes()) == report.get('workbook_sha256'))
+                            'unchanged_reports': int('combined_donations' in result and after is not None and after == before)}
+                step(f'combined_{tax_year}', combined, pending_keys=('combined_pending','combined_review'))
+            steps = stages['steps']
+            changed_years = {int(name[-4:]) for name, info in steps.items()
+                             if name.startswith('combined_') and info.get('reports_updated')}
+            for info in steps.values():
+                changed_years.update(info.get('changed_years', []))
             summary['affected_years'] = sorted(changed_years)
-            summary['unchanged_reports'] = unchanged
+            summary['unchanged_reports'] = sum(info.get('unchanged_reports', 0) for info in steps.values())
             summary['status'] = ('partial' if stages.get('partial') else
                                  'success_with_pending' if stages.get('pending') else 'success')
             return summary

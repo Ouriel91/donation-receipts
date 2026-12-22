@@ -35,7 +35,7 @@ from src.sync_workbook import INDEX, ID_HEADER, ARCHIVE, headers
 from src.user_scope import UserScope, annual_report, identifier, mailbox
 
 ROOT = Path(__file__).absolute().parent
-from src import installation as location
+from src import installation as location, registry_sync, review_publication as publication
 from src.private_runtime import atomic_bytes
 scope = None
 instance = secrets.token_hex(32)
@@ -43,9 +43,27 @@ key = secrets.token_hex(32)
 gate = threading.Lock()
 job = {'busy': False, 'log': [], 'result': ''}
 ticket = None
+VERSION = 'v0.1.1-beta'
 PORT = 8765
 HOST = f'127.0.0.1:{PORT}'
 ORIGIN = 'http://' + HOST
+
+
+def installation_info():
+    return dict(version=VERSION, app=str(ROOT), port=PORT,
+                data=str(scope.project) if scope else None)
+
+
+def project_id(conf):
+    value = conf.get('project_id') if isinstance(conf, dict) else None
+    return value if isinstance(value, str) and re.fullmatch('[a-z0-9-]{1,63}', value) else None
+
+
+def account_project(folder):
+    try:
+        return project_id(json.loads(safe_path(folder/'credentials.json').read_bytes())['installed'])
+    except (OSError, ValueError, TypeError, KeyError):
+        return None
 
 
 class Notice(Exception):
@@ -74,7 +92,7 @@ from io import BytesIO
 from tempfile import TemporaryDirectory
 from urllib.parse import quote
 from src.private_runtime import atomic_json
-from src.combined_report import _catalog, _read, _source_version
+from src.combined_report import _catalog, _read, _source_version, source_expected
 from src.manual_exclusion import excluded_publications
 from src.sync_state import digest, read_run_state, refresh_selected_identifiers, review_identifiers
 from src.organization_cache import OrganizationCache
@@ -84,6 +102,25 @@ from src.potential_receipts import _report_state, _write_report, _STATUSES
 
 registry_version = None
 registry_data = None
+
+
+class RegistryUnavailable(Notice):
+    pass
+
+
+def registry_error(reason):
+    return {
+        'http_403': 'המקור הממשלתי סירב לבקשה (403). נסו ייבוא CSV מהאתר הרשמי.',
+        'http_error': 'שגיאת HTTP באתר הממשלתי. נסו שוב מאוחר יותר או ייבאו CSV.',
+        'network_or_input_unavailable': 'הורדת המאגר לא הושלמה. בדקו חיבור לרשת או ייבאו CSV.',
+        'source_invalid': 'לא ניתן לאמת את המקור, ההפניה או שלמות הנתונים. נסו שוב מאוחר יותר.',
+        'csv_invalid_or_abnormal_change': 'הקובץ פגום, חלקי או שונה באופן חריג. בחרו את קובץ העמותות המלא והמקורי.',
+        'registry_identity_loss': 'מזהים שהיו במאגר חסרים בעדכון ולא ניתן לאמת את השינוי. המאגר הקודם נשמר. נסו שוב מול המקור הרשמי.',
+        'operation_busy': 'מתבצע עדכון אחר. נסו שוב בסיומו.',
+        'cache_invalid': 'המאגר המקומי אינו קריא. כדי לשמור על ראיות מס קיימות, בדקו הרשאות ושחזרו מגיבוי.',
+        'state_invalid': 'אין אפשרות לאמת את היסטוריית העדכון. נסו עדכון מאגר.',
+        'state_publication_failed': 'הנתונים נבדקו אך רישום מועד העדכון נכשל. נסו שוב.'
+    }.get(reason, 'שמירת המאגר נכשלה. בדקו מקום פנוי והרשאות כתיבה.')
 
 
 def registry():
@@ -145,7 +182,7 @@ def profile(a, changes=None):
     if not isinstance(name, str) or name.casefold() in (a.casefold(), 'local', 'primary', 'spouse'):
         name = ''
     return dict(name=name or address, address=address, status=status,
-                connected=connected(folder),
+                project=account_project(folder), connected=connected(folder),
                 verified=info.get('verified') == address and token.exists())
 
 
@@ -208,6 +245,9 @@ def credit_details(year, rows):
 
 
 def check_publication(year, revision):
+    pending = publication.pending(scope)
+    if pending and (year in pending.get('manual_years',[]) or any(t['year']==year for t in pending['targets'])):
+        raise Notice('יש להשלים פרסום תיקון במרכז הבדיקה לפני הגשה')
     report = files(year)['combined']
     stamp = read_run_state(scope.runtime)['reports'][report.relative_to(scope.reports).as_posix()]
     intent = safe_path(scope.runtime/f'combined-{year}-intent.json')
@@ -318,6 +358,25 @@ def receipt_filename(directory, row, sha):
     return prefix + org[:259-used].rstrip(' .') + suffix
 
 
+def export_proofs(cache, live, number, day):
+    # Preserve complete evidence privately, export only intervals used on the selected date.
+    donated = date.fromisoformat(day)
+    tax = cache.lookup_tax(number, donated)
+    if tax['conflict'] or tax['section46_status'] == 'denied':
+        return []
+    if tax['section46_status'] == 'approved' and not tax['stale']:
+        return [(proof, period) for proof in tax['provenance']
+                for period in proof['approval_periods'] if period[0] <= day <= period[1]]
+    for entry in reversed(live.state['organizations'].get(number, {}).get('evidence', [])):
+        message = entry['message']
+        if (isinstance(message, dict) and live.fresh(entry, number)
+                and message['start_date'] <= day <= message['end_date']):
+            period = [message['start_date'], message['end_date']]
+            return [(dict(source_url=ENDPOINT, retrieved_at=entry['retrieved_at'],
+                          approval_periods=[period]), period)]
+    return []
+
+
 def make_package(data):
     year = year_of(data)
     view = snapshot(year)
@@ -334,6 +393,9 @@ def make_package(data):
     if target.exists():
         raise Notice('שם התיק כבר קיים. נסו שוב ליצירת תיק חדש')
     mapping, evidence, used = [], {}, set()
+    intervals = {}
+    cache = registry()
+    live = LiveSection46(scope.runtime/'section46-live.json', cache)
     total = Decimal(0)
     with TemporaryDirectory(dir=base) as temp, closing(openpyxl.Workbook()) as wb:
         root = Path(temp)/'package'
@@ -376,8 +438,15 @@ def make_package(data):
             mapping.append(dict(donation=r['id'], sources=r['sources'], sha256=sha, file=relative, selected=selected))
             if selected:
                 total += Decimal(str(r['money']))
-                if r['proof']:
-                    evidence[r['number']] = r['proof']
+                number = r['number']
+                proofs = export_proofs(cache, live, number, r['iso'])
+                if not proofs:
+                    raise Notice('אין ראיה תקפה למועד התרומה. רעננו את הדוח לפני ההגשה.')
+                for item, period in proofs:
+                    records = evidence.setdefault(number, [])
+                    if item not in records:
+                        records.append(item)
+                    intervals.setdefault((number, records.index(item)), set()).add(tuple(period))
         sheet.append(['סך הכול להגשה',None,None,None,float(total)])
         wb.save(root/f'combined-{year}.xlsx')
         summary = dict(year=year, selected=len(chosen), total=str(total), excluded=len(mapping)-len(chosen),
@@ -390,12 +459,11 @@ def make_package(data):
             new_bytes(audit/'section46.json', json.dumps(evidence, indent=2, ensure_ascii=False).encode())
             lines = ['סעיף 46 • תיעוד תקופות האישור לפי מקור']
             for number, records in evidence.items():
-                for item in records:
+                for index, item in enumerate(records):
                     lines.extend(['',f'מספר עמותה {number}',f"מקור {item['source_url']}",
                                   f"נבדק בתאריך {item['retrieved_at'][:10]}"])
-                    for field, label in [('approval_periods','אישור'),('denial_periods','שלילה')]:
-                        for start,end in item.get(field,[]):
-                            lines.append(f'{label} מ־{start} עד {end}')
+                    for start,end in sorted(intervals[number, index]):
+                        lines.append(f'אישור מ־{start} עד {end}')
             new_bytes(root/'אישורי סעיף 46.txt', '\n'.join(lines).encode('utf-8-sig'))
         check_publication(year, data['revision'])
         root.rename(target)
@@ -509,7 +577,13 @@ def potential_update(data):
 
 def snapshot(year, review_paths=None):
     paths = files(year)
-    cache = registry()
+    try:
+        cache = registry()
+    except (ValueError, OSError, TypeError, KeyError, RecursionError):
+        raise RegistryUnavailable(registry_error('cache_invalid')) from None
+    registry_info = registry_sync.registry_status(scope.registry.parent, cache._registry)
+    if registry_info['error']:
+        registry_info['error'] = registry_error(registry_info['error'])
     live = LiveSection46(scope.runtime/'section46-live.json', cache)
     people = {a: profile(a) for a in accounts()}
     review, potential, rows = [], [], []
@@ -529,6 +603,11 @@ def snapshot(year, review_paths=None):
         review.append([account, reason, ref, handle, sha if editable else None, None,
                        donors.get(sha,'') if account=='manual' else ''])
 
+    contributors = {}
+    waiting = publication.pending(scope)
+    if waiting:
+        for target in waiting['targets']:
+            pending(target['account'], 'review_publication_pending', str(target['year']))
     for a in ['manual', *people]:
         queue = (_state(safe_path(scope.runtime/'manual-intake.json')) if a == 'manual'
                  else read_state(safe_path(scope.runtime/f'delta-{a}.json'), a))
@@ -536,6 +615,7 @@ def snapshot(year, review_paths=None):
             if entry.get('stage') in ('review','review_deferred_year'):
                 path = next((scope.receipts/a/p for p in entry.get('paths',[]) if (scope.receipts/a/p).is_file()), None)
                 pending(a, entry.get('reason') or 'review_required', sha[:12], path, sha, entry['stage']=='review')
+                review[-1].append(review_defaults(entry))
         queued = {sha for sha,e in queue['documents'].items() if e.get('stage') in ('review','review_deferred_year')}
         catalog = safe_path(scope.runtime/f'sync-{a}.json')
         queued.update(sha for sha,e in queue['documents'].items()
@@ -550,7 +630,11 @@ def snapshot(year, review_paths=None):
         for sha,entry in extra:
             path = next((scope.receipts/a/p for p in entry.get('paths',[]) if (scope.receipts/a/p).is_file()), None)
             reason = entry.get('publication_pending') or entry.get('fresh_review_reason') or entry.get('reason')
-            pending(a, reason, sha[:12], path, sha)
+            editable = (a!='manual' and reason in FIELD_REASONS and not entry.get('logical_id')
+                        and not entry.get('review_decision') and sha not in queue['documents'])
+            pending(a, reason, sha[:12], path, sha, editable)
+            if editable:
+                review[-1].append(review_defaults(entry))
             if sha in queue.get('duplicates',{}) and reason=='duplicate_manual_receipt':
                 review[-1][5] = sha
     if '.potential' in paths:
@@ -589,7 +673,13 @@ def snapshot(year, review_paths=None):
             for cells in wb[_PROVENANCE].iter_rows(min_row=2,max_col=9):
                 uid, a, pub, hashes, _, account, key, reason, pdf = [c.value for c in cells]
                 if uid:
+                    contributors[a] = True
                     sources[uid].append((a,pub,hashes))
+                # Older workbooks recorded a placeholder for every absent source.
+                # Resolve it against current source evidence once, above.
+                if reason == 'source_report_missing' and not key and not pdf and not cells[8].hyperlink and (
+                        account in people or account == 'manual'):
+                    continue
                 if reason:
                     disputed.add((account,key))
                     link = cells[8].hyperlink
@@ -618,7 +708,7 @@ def snapshot(year, review_paths=None):
                         donated = datetime.strptime(day,'%d/%m/%Y').date()
                     number, org = field('registration_number'),field('organization_name')
                     status = field('section46_status')
-                    proof, decision = [], 'unknown'
+                    proof, decision, identity = [], 'unknown', None
                     if re.fullmatch('[0-9]{9}',number):
                         identity = cache.official_identity(number)
                         if identity:
@@ -635,7 +725,10 @@ def snapshot(year, review_paths=None):
                                 proof.append(dict(source_url=ENDPOINT,approval_periods=[[m['start_date'],m['end_date']]],
                                                   retrieved_at=entry['retrieved_at']))
                         decision = dated_section46(cache,live,number,donated)[1]
-                    eligible = (trusted and status == APPROVED and decision == 'approved' and donated.year == year
+                    from src.receipt_metadata_extractor import _is_valid_corporate_registration_number
+                    kind = ('invalid' if not _is_valid_corporate_registration_number(number)
+                            else 'unidentified' if not identity else decision)
+                    eligible = (trusted and status == APPROVED and kind == 'approved' and donated.year == year
                                 and not any((a,p) in disputed for a,p,h in sources[uid]))
                     if type(money) not in (int,float) or money <= 0:
                         pending('combined','invalid_donation_amount',day)
@@ -645,13 +738,21 @@ def snapshot(year, review_paths=None):
                         months[month-1] += money
                         if eligible:
                             approved += Decimal(str(money))
-                    rows.append(dict(id=uid,org=org or 'ללא שם',number=number,receipt=field('receipt_number'),
+                    rows.append(dict(id=uid,eligibility=kind,org=org or 'ללא שם',number=number,receipt=field('receipt_number'),
                                      day=donated.strftime('%d/%m/%Y'),iso=donated.isoformat(),month=month,
                                      money=money,status=status if status!=APPROVED or eligible else 'נדרש אימות מחדש',
                                      eligible=eligible,source=', '.join(a for a,p,h in sources[uid]),sources=sources[uid],
                                      donor=', '.join(sorted({donors[sha] for a,p,h in sources[uid] if a=='manual'
                                                              for sha in h.split(',') if sha in donors})),
                                      tax=reporting_text(value(fields['tax_report_number'])),proof=proof))
+    coverage = []
+    for a in dict.fromkeys([*people, 'manual', *contributors]):
+        if a in paths:
+            continue
+        expected = a in contributors or source_expected(scope, a, year, runs['reports'], _catalog(scope, a))
+        coverage.append(dict(account=a, year=year, expected=expected))
+        if expected:
+            pending(a, 'source_report_missing', str(year))
     if len({row['id'] for row in rows}) != len(rows):
         warning = 'קיימות זהויות כפולות. בדקו את המקורות ועדכנו את הדוח המאוחד לפני השימוש בסכומים.'
     estimate = credit_details(year, rows)
@@ -665,7 +766,7 @@ def snapshot(year, review_paths=None):
         estimate.update(reporting.summary(rows))
     if warning or not revision:
         estimate['estimate'] = None
-    return dict(storageWarning=scope.project == ROOT and location.legacy_risk(),
+    return dict(sourceCoverage=coverage, publicationPending=bool(waiting),registry=registry_info, storageWarning=scope.project == ROOT and location.legacy_risk(),
                 workspace=household(),accounts=list(people),people=people, files=list(paths),
                 fileDates={a:datetime.fromtimestamp(p.stat().st_mtime).strftime('%d/%m/%Y %H:%M') for a,p in paths.items()},
                 months=months, total=float(total),
@@ -673,49 +774,169 @@ def snapshot(year, review_paths=None):
                 credit=None if warning or not revision else estimate['estimate'], creditInfo=estimate, rows=rows[::-1], review=review,
                 potential=potential, potentialVersion=potential_version, revision=revision, updated=updated,
                 scanned=any(r.get('last_success') and r['workflow']=='primary_full' and r['scope'][-1]==year
-                            for r in runs['runs'].values()), locations=dict(receipts=str(scope.receipts),reports=str(scope.reports),exports=str(scope.exports)))
+                            for r in runs['runs'].values()), installation=installation_info(), locations=dict(receipts=str(scope.receipts),reports=str(scope.reports),exports=str(scope.exports)))
+
+
+FIELD_REASONS = {'unverified_donation_date','invalid_donation_date','invalid_donation_amount',
+                 'ambiguous_donation_amount','missing_or_ambiguous_date_or_amount'}
+
+
+def review_defaults(entry):
+    from src.sync_state import donation_date, effective_metadata
+    from src.receipt_deduplication import receipt_amount
+    if not entry.get('metadata'):
+        return {}
+    meta = effective_metadata(entry)
+    day, amount = donation_date(meta), receipt_amount(meta.amount)
+    return dict(day=day.isoformat() if day else '', amount=format(amount,'f') if amount else '')
+
+
+def review_fields(data, year, owner):
+    from src.manual_receipts import _apply_review
+    from src.sync_review import apply_decisions
+    a, sha = data['account'], data['sha']
+    if a not in [*accounts(),'manual'] or not re.fullmatch('[0-9a-f]{64}',sha):
+        raise Notice('מקור לא תקין')
+    manual = a=='manual'
+    path = safe_path(scope.runtime/('manual-intake.json' if manual else f'delta-{a}.json'))
+    state = _state(path) if manual else read_state(path,a)
+    catalog_path = safe_path(scope.runtime/f'sync-{a}.json')
+    if sha not in state['documents'] and not manual:
+        path = catalog_path
+        state = _state(path)
+        item = state['documents'][sha]
+        reason = item.get('publication_pending') or item.get('fresh_review_reason')
+        if reason not in FIELD_REASONS or item.get('logical_id') or item.get('review_decision'):
+            raise Notice('המסמך אינו ממתין להשלמת שדות')
+        item.update(stage='review',reason=reason)
+    entry = state['documents'][sha]
+    if entry['stage']!='review' or entry.get('reason') != data['reason']:
+        raise Notice('מצב המסמך השתנה. רעננו את הרשימה')
+    before = path.read_bytes()
+    decision = dict(document_sha256=sha,action='not-donation')
+    target = dict(account=a,sha=sha,year=year,state_file=path.name)
+    if data.get('date') or data.get('amount'):
+        data = {**{'date':review_defaults(entry).get('day'), 'amount':review_defaults(entry).get('amount')}, **data}
+        if not data.get('date') or not data.get('amount'):
+            raise Notice('נדרשים תאריך וסכום מלאים')
+        if entry.get('reason') not in FIELD_REASONS or data.get('dismiss'):
+            raise Notice('סיבת הבדיקה אינה מאפשרת שינוי סכום או תאריך')
+        donated = date.fromisoformat(data['date'])
+        if not 1900 <= donated.year <= 9998 or not re.fullmatch(r'[0-9]{1,12}(?:\.[0-9]{1,2})?',data['amount']):
+            raise Notice('בדקו את התאריך ואת הסכום עד שתי ספרות אחרי הנקודה')
+        year = donated.year
+        decision.update(action='correct-fields',date=donated.strftime('%d/%m/%Y'),amount=data['amount'])
+        target.update(year=year,day=decision['date'],amount=decision['amount'])
+    elif data.get('dismiss') is not True:
+        raise Notice('נדרש אישור מפורש')
+    audit = scope.runtime/'review-backups'/(secrets.token_hex(12)+'.json')
+    new_bytes(audit,before)
+    def save():
+        if manual:
+            request = audit.with_suffix('.decision.json')
+            new_bytes(request,json.dumps([decision]).encode())
+            _apply_review(scope,scope.receipts/'manual',year,state,path,_state(catalog_path),catalog_path,request)
+        else:
+            apply_decisions(state,[decision],annual_report(scope.reports,a,year),scope.receipts,a,year)
+            if path == catalog_path:
+                entry.pop('publication_pending',None)
+                entry.pop('fresh_review_reason',None)
+            if before != path.read_bytes():
+                raise Notice('המסמך השתנה. רעננו את הרשימה')
+            atomic_json(path,state)
+    years = publication.affected_manual_reviews(scope,sha) if manual else []
+    return publication.commit(scope,owner,'fields' if 'day' in target else 'dismiss',[target],save,manual_years=years)
+
+
+def historical_review(action, data, owner):
+    from datetime import timezone
+    from src.section46 import normalize_evidence
+    from src.organization_cache import _unique_object
+    from urllib.parse import urlsplit
+
+    number = data.get('number','')
+    if not re.fullmatch('[0-9]{9}',number):
+        raise Notice('נדרש מספר עמותה מלא')
+    cache = OrganizationCache(scope.registry)
+    identity = cache.official_identity(number)
+    if not identity:
+        raise Notice('זהות העמותה לא אומתה. עדכנו את המאגר ובדקו את המספר')
+    day = date.fromisoformat(data['day'])
+    if day.year != year_of(data) or not publication.evidence_targets(scope,number,[(day.isoformat(),day.isoformat())]):
+        raise Notice('העמותה והתאריך אינם תואמים לקבלה בדוח המקור')
+    if publication.pending(scope):
+        raise Notice('השלימו תחילה את הפרסום הממתין במרכז הבדיקה')
+    if action == 'check-date':
+        live = LiveSection46(scope.runtime/'section46-live.json',cache,allowed_requests={number})
+        tax = cache.lookup_tax(number,day)
+        if tax['conflict'] or tax['section46_status'] != 'unknown':
+            raise Notice('קיימות ראיות מקומיות לתאריך. בדקו את פירוט התקופות והסתירות')
+        live.prepare(number, defer_result=True)
+        values, decision, _ = dated_section46(cache,live,number,day)
+        if decision != 'approved':
+            atomic_json(live.path, live.state)
+            return dict(detail=values[0])
+        proof = next(e for e in reversed(live.state['organizations'][number]['evidence'])
+                     if isinstance(e['message'],dict) and live.fresh(e,number)
+                     and e['message']['start_date'] <= day.isoformat() <= e['message']['end_date'])
+        periods = [(proof['message']['start_date'],proof['message']['end_date'])]
+        targets = publication.evidence_targets(scope,number,periods)
+        return publication.commit(scope,owner,'live',targets,
+                                  lambda: atomic_json(live.path, live.state),proof=proof)
+    try:
+        raw = data['proofText']
+        if not isinstance(raw,str) or len(raw)>100000:
+            raise ValueError()
+        e = normalize_evidence(json.loads(raw,object_pairs_hook=_unique_object),
+                               registration_number=number,tax_file_number=data['taxFile'],
+                               now=datetime.now(timezone.utc))
+        host = urlsplit(e['source_url']).hostname
+        document = base64.b64decode(data['document'],validate=True)
+        if (not document or len(document)>20*1024*1024 or digest(document)!=e['evidence_sha256']
+                or e['verification']!='operator_attested_official_intervals'
+                or host not in ('www.gov.il','gov.il','taxes.gov.il') and not host.endswith('.taxes.gov.il')
+                or datetime.now(timezone.utc)-datetime.fromisoformat(e['retrieved_at']) >= cache._tax_ttl):
+            raise ValueError()
+    except (TypeError,KeyError,ValueError,OverflowError,AttributeError):
+        raise Notice('בדקו את כתובת המקור הממשלתי, המסמך, שני המספרים, מועד הקבלה והתקופות') from None
+    periods = e['approval_periods'] + e['denial_periods']
+    if not any(start<=day.isoformat()<=end for start,end in periods):
+        raise Notice('הראיה אינה מכסה את יום התרומה. הזכאות לא השתנתה')
+    for other, proofs in cache._tax_evidence.items():
+        for prior in proofs:
+            if (other==number) != (prior['tax_file_number']==e['tax_file_number']):
+                raise Notice('השיוך בין העמותה לתיק המס סותר ראיה קיימת')
+    targets = publication.evidence_targets(scope,number,periods)
+    conflict = any(
+        start <= prior_end and prior_start <= end
+        for prior in cache._tax_evidence.get(number, [])
+        for incoming, stored in [('approval_periods','denial_periods'), ('denial_periods','approval_periods')]
+        for start, end in e[incoming] for prior_start, prior_end in prior[stored])
+    if e['denial_periods']:
+        live = LiveSection46(scope.runtime/'section46-live.json', cache)
+        conflict |= any(isinstance(entry['message'], dict) and live.fresh(entry,number)
+                        and start <= entry['message']['end_date'] and entry['message']['start_date'] <= end
+                        for entry in live.state['organizations'].get(number,{}).get('evidence',[])
+                        for start,end in e['denial_periods'])
+    if action == 'evidence':
+        return dict(name=identity['official_name'],proof=e,count=len(targets),conflict=conflict)
+    if conflict and data.get('confirmConflict') is not True:
+        raise Notice('ראיות סותרות עלולות להעביר קבלות מאושרות לבירור. בדקו שוב את התקופות ואשרו במפורש.')
+    if data.get('attested') is not True:
+        raise Notice('נדרש אישור שבדקתם את שיוך תיק המס ואת התקופות מול המסמך הרשמי')
+    return publication.commit(scope,owner,'proof',targets,
+                              lambda:cache.store_tax_evidence(e),proof=e)
 
 
 def tools_action(action, data):
     year = year_of(data)
-    if action == 'review-fields':
-        a = data['account']
-        if a not in [*accounts(),'manual']:
-            raise ValueError()
+    if action in ('review-fields','correct') and publication.pending(scope):
+        raise Notice('השלימו את הפרסום הממתין במרכז הבדיקה')
+    if action in ('review-fields','publish-review'):
         with operational_lock(scope.runtime) as owner:
-            path = safe_path(scope.runtime/('manual-intake.json' if a=='manual' else f'delta-{a}.json'))
-            before = path.read_bytes()
-            state = _state(path) if a=='manual' else read_state(path,a)
-            sha = data['sha']
-            entry = state['documents'][sha]
-            if entry['stage']!='review' or entry.get('reason') != data['reason']:
-                raise Notice('מצב המסמך השתנה. רעננו את הרשימה')
-            decision = dict(document_sha256=sha,action='not-donation')
-            if data.get('date'):
-                if entry.get('reason') not in {'unverified_donation_date','invalid_donation_date','invalid_donation_amount',
-                                               'ambiguous_donation_amount','missing_or_ambiguous_date_or_amount'}:
-                    raise Notice('סיבת הבדיקה אינה מאפשרת שינוי סכום או תאריך')
-                donated = date.fromisoformat(data['date'])
-                if donated.year != year:
-                    raise Notice('בחרו את שנת התרומה המתאימה')
-                decision.update(action='correct-fields',date=donated.strftime('%d/%m/%Y'),amount=data['amount'])
-            elif not data.get('dismiss'):
-                raise Notice('נדרש אישור מפורש')
-            audit = scope.runtime/'review-backups'/(secrets.token_hex(12)+'.json')
-            new_bytes(audit,before)
-            if a=='manual':
-                request = audit.with_suffix('.decision.json')
-                new_bytes(request,json.dumps([decision]).encode())
-                run_manual(scope,year,decisions=request,lock_owner=owner)
-                if run_combined(scope,year,lock_owner=owner).get('combined_pending'):
-                    raise Notice('נדרש עדכון דוח מאוחד')
-            else:
-                from src.sync_review import apply_decisions
-                apply_decisions(state,[decision],annual_report(scope.reports,a,year),scope.receipts,a,year)
-                if before != path.read_bytes():
-                    raise Notice('המסמך השתנה. רעננו את הרשימה')
-                atomic_json(path,state)
-        return {}
+            if action == 'publish-review':
+                return publication.resume(scope,owner)
+            return review_fields(data,year,owner)
     if action=='duplicate':
         from src.manual_receipts import resolve_manual_duplicate
         sha=data['sha']
@@ -732,29 +953,45 @@ def tools_action(action, data):
     if action == 'search':
         q = data['query'].strip()
         records = (registry()._registry or {}).get('records',{})
-        return [[n,name] for n,name in records.items() if q and (q in name or q == n)][:25]
+        from src.association_correction import _name_key
+        from itertools import islice
+        words = _name_key(q)
+        if not words:
+            return []
+        return list(islice(([n,name] for n,name in records.items()
+                            if q in n or q in name or all(w in _name_key(name) for w in words)),25))
     if action == 'proposal' or action == 'correct':
         a = data['account']
         if a not in [*accounts(),'manual']:
             raise ValueError()
         sha = data['sha']
+        selected = data.get('selected')
+        if selected is not None and not re.fullmatch('[0-9]{9}',selected):
+            raise Notice('בחרו מספר מלא מהמאגר')
         def inspect(preview,owner=None):
             entry, = refresh_selected_identifiers(scope.receipts,scope.reports,scope.accounts,a,scope.runtime,
-                                                  year,[sha],preview=preview,public_registry=scope.registry,lock_owner=owner)
+                                                  year,[sha],preview=preview,public_registry=scope.registry,lock_owner=owner,selected_issuer=selected)
             p = entry['proposals'].get('registration_number')
-            if not p:
-                raise Notice('אין התאמה יחידה ומאומתת למספר ולשם שבקבלה. לא בוצע תיקון')
             return p
         p = inspect(True)
+        if not p:
+            if not selected and action=='proposal':
+                return dict(search=True)
+            raise Notice('אין התאמה מספקת בין המקור, פרטי הקבלה והעמותה שנבחרה. המספר נשמר ללא שינוי')
+        fingerprint = digest(json.dumps(p,sort_keys=True).encode())
         if action == 'proposal':
-            return dict(before=p['published_before'],value=p['value'],name=registry().official_identity(p['value'])['official_name'])
+            return dict(before=p['evidence']['original'],value=p['value'],name=p['evidence']['registry']['official_name'],
+                        issuer=p['evidence']['issuer_header'],fingerprint=fingerprint)
         with operational_lock(scope.runtime) as owner:
-            if data['value'] != p['value'] or p != inspect(False,owner):
+            if data.get('fingerprint') != fingerprint or data['value'] != p['value'] or p != inspect(False,owner):
                 raise Notice('ההצעה השתנתה. בדקו מחדש')
-            review_identifiers(scope.receipts,a,scope.runtime,year,[(sha,'registration_number',p['value'],p['published_before'])],
-                               reports_dir=scope.reports,public_registry=scope.registry,lock_owner=owner)
-        return {}
-    with operational_lock(scope.runtime):
+            def save():
+                review_identifiers(scope.receipts,a,scope.runtime,year,
+                                   [(sha,'registration_number',p['value'],p['published_before'])],
+                                   reports_dir=scope.reports,public_registry=scope.registry,lock_owner=owner)
+            target = dict(account=a,year=year,sha=sha,number=p['value'],state_file=f'sync-{a}.json')
+            return publication.commit(scope,owner,'correct',[target],save,issuer=p['evidence'])
+    with operational_lock(scope.runtime) as owner:
         if action == 'workspace':
             return household(data)
         if action == 'package':
@@ -779,20 +1016,8 @@ def tools_action(action, data):
             else:
                 safe_path(path/'token.json').unlink(missing_ok=True)
                 profile(a,dict(verified=None))
-        elif action in ('evidence','import-proof'):
-            from src.section46 import normalize_evidence
-            from datetime import timezone
-            e = data['proof']
-            e = normalize_evidence(e,registration_number=e['registration_number'],tax_file_number=e['tax_file_number'],
-                                   now=datetime.now(timezone.utc))
-            identity = registry().official_identity(e['registration_number'])
-            if not identity:
-                raise Notice('זהות העמותה לא אומתה. עדכנו את המאגר ובדקו את המספר')
-            if not e['approval_periods'] and not e['denial_periods']:
-                raise Notice('חסרות תקופות מפורשות')
-            if action == 'evidence':
-                return dict(name=identity['official_name'],proof=e)
-            OrganizationCache(scope.registry).store_tax_evidence(e)
+        elif action in ('evidence','import-proof','check-date'):
+            return historical_review(action,data,owner)
         else:
             raise Notice('פעולה לא מוכרת')
     return {}
@@ -803,7 +1028,10 @@ def onboard(data):
     address = mailbox(data['address'].strip())
     if name == 'potential':
         raise Notice('שם חשבון שמור')
-    conf = data['credentials'].get('installed', {})
+    payload = data.get('credentials')
+    conf = payload.get('installed') if isinstance(payload, dict) else None
+    if not project_id(conf) or not isinstance(conf.get('client_id'), str):
+        raise Notice('בחרו קובץ JSON מקורי של לקוח Desktop עם מזהה פרויקט. הורידו אותו שוב דרך Personal Mode')
     if not (re.fullmatch(r'[A-Za-z0-9_-]+\.apps\.googleusercontent\.com', conf.get('client_id',''))
             and isinstance(conf.get('client_secret'), str) and conf['client_secret']
             and conf.get('auth_uri') in ('https://accounts.google.com/o/oauth2/auth','https://accounts.google.com/o/oauth2/v2/auth')
@@ -819,6 +1047,8 @@ def onboard(data):
             if other == existing:
                 continue
             path = scope.account(other) / 'credentials.json'
+            if account_project(path.parent) == project_id(conf):
+                raise Notice('הפרויקט כבר משויך לתיבה אחרת. צרו פרויקט אישי נפרד והורידו JSON חדש')
             if path.exists() and json.loads(path.read_bytes())['installed']['client_id'] == conf['client_id']:
                 raise Notice('הלקוח כבר בשימוש. לכל חשבון נדרש לקוח נפרד')
         path = scope.account(name)
@@ -896,6 +1126,8 @@ AUTH_MESSAGES = {
 def explain(exc):
     if getattr(exc, 'code', '') in ('schedule_binding', 'schedule_error'):
         return 'התזמון לא עודכן. בדקו הרשאות במתזמן המשימות של Windows ואת מיקום הנתונים.'
+    if getattr(exc, 'code', '') == 'review_pending':
+        return 'פרסום התיקון ממתין. אם המקור או ההחלטה השתנו, בדקו אותם מול הגיבוי לפני ניסיון נוסף. אין למחוק את יומן התיקון.'
     from src.providers.gmail_auth import auth_code
     code = auth_code(exc) or auth_code(exc.__cause__)
     if code:
@@ -915,8 +1147,12 @@ def explain(exc):
         return 'הכתובת שונה. בחרו בניתוק וחברו מחדש את חשבון Google שיצר את קובץ ההגדרות'
     if status == 429 or 'quota' in detail or 'ratelimit' in detail:
         return 'מכסת Google נוצלה. המתינו ונסו שוב מאוחר יותר'
-    if 'accessnotconfigured' in detail or 'disabled' in detail or 'has not been used' in detail:
-        return 'הפעילו את Gmail API בפרויקט שיצר את הקובץ. קישור במדריך'
+    if 'service_disabled' in detail or 'accessnotconfigured' in detail or 'disabled' in detail or 'has not been used' in detail:
+        return 'הפעילו את Gmail API בפרויקט שיצר את הקובץ. פתחו את קישור הפרויקט ליד כתובת התיבה, לחצו Enable והמתינו מספר דקות לפני אימות חוזר'
+    if type(cause).__name__ == 'InvalidClientError' or 'invalid_client' in detail:
+        return 'לקוח OAuth אינו תקף. בדקו את לקוח Desktop בפרויקט והורידו ממנו JSON חדש'
+    if type(cause).__name__ == 'AccessDeniedError':
+        return 'ההרשאה לא ניתנה. נסו אימות חוזר ואשרו קריאת Gmail בחשבון בעל התיבה'
     if status in (401,403) or type(cause).__name__ in ('RefreshError','AccessDeniedError','InvalidGrantError'):
         return 'ההרשאה נדחתה או פגה. נתקו וחברו מחדש דרך אימות מול Google'
     if isinstance(cause,(ConnectionError,TimeoutError)) or type(cause).__name__ in ('TransportError','ServerNotFoundError','gaierror'):
@@ -924,7 +1160,11 @@ def explain(exc):
     code = getattr(exc, 'code', type(exc).__name__)
     if hasattr(exc, 'summary'):
         code = next((v['reason'] for v in exc.summary.get('stages',{}).values() if 'reason' in v), code)
-    messages = {'missing_registry':'לפני הסריקה עברו לחשבונות Gmail ולחצו על עדכון מאגר',
+    messages = {'review_pending':'הטיפול ממתין לפרסום. בדקו את המקור וסגרו קובצי Excel לפני ניסיון חוזר במרכז הבדיקה.',
+        'review_no_target':'לא נמצאה קבלה מאומתת בטווח התאריכים עבור מספר עמותה זה.',
+        'review_amount_invalid':'נדרש סכום חיובי לפי הקבלה.',
+        'review_future_date':'אין להזין תאריך תרומה עתידי.',
+        'missing_registry':'לפני הסריקה עברו לחשבונות Gmail ולחצו על עדכון מאגר',
         'authorization_required':'אין חיבור פעיל. בחרו אימות מול Google בחשבונות Gmail',
         'stale_preview':'החשבונות או טווח החיפוש השתנו. הציגו תכנית חדשה',
         'invalid_discovery_floor':'תאריך ההתחלה אינו תקין או נמצא בעתיד',
@@ -987,7 +1227,20 @@ class Progress:
         pass
 
 
+def combined_status(result):
+    return ('partial' if result.get('combined_pending') else
+            'success_with_pending' if result.get('combined_review') else 'success')
+
+
 def work(action, data):
+    from src.automation import stage_info
+    started = time.monotonic()
+
+    def report(name, info):
+        item = stage_info(name, info, targets)
+        job['stages'] = [v for v in job.get('stages', []) if v['name'] != name] + [item]
+
+    targets = []
     try:
         if action == 'execute':
             class CheckedProvider(GmailProvider):
@@ -1000,17 +1253,13 @@ def work(action, data):
             log('סריקת Gmail, בדיקת קבלות והפקת דוחות')
             with RunDiagnostics(stream=Progress(), log_dir=scope.runtime/'logs'):
                 targets = data.get('annual_targets') or [row[0] for row in data.get('expected',[])]
-                result = run_product(scope, CheckedProvider, on_step=stage_progress(targets), **data)
-            steps = list(result['stages'].values())
+                result = run_product(scope, CheckedProvider, on_step=stage_progress(targets), on_result=report, **data)
+            job['outcome'] = result['status']
             targets = data.get('annual_targets') or [row[0] for row in data.get('expected',[])]
             failed = [mailbox_label(a) + ' — ' + AUTH_MESSAGES[v['reason']]
                       for i,a in enumerate(targets,1) for k,v in result['stages'].items()
                       if k.startswith(f'account_{i}_') and v.get('reason') in AUTH_MESSAGES]
-            def count(*keys):
-                return sum(x.get(k,0) or 0 for x in steps for k in keys if type(x.get(k)) is int)
-            job['summary'] = (f"תרומות בדוחות: {count('combined_donations')} • שימוש חוזר: {count('documents_reused')} "
-                              f"• כפילויות: {count('merged_copies','manual_duplicates')} • לבדיקה: {count('combined_review','pending_review')} "
-                              f"• שנים שעודכנו: {', '.join(map(str,result.get('affected_years',[]))) or 'אין'}")
+            job['summary'] = 'סריקת Gmail • פירוט לפי תיבה ושלב ביומן הפעילות'
             log('מצב ריצה • ' + result['status'])
             for step, info in result.get('stages', {}).items():
                 if info.get('status') != 'success':
@@ -1018,8 +1267,10 @@ def work(action, data):
                     if part:
                         step = mailbox_label(targets[int(part[1])-1]) + (' • קבצים' if part[2]=='primary' else ' • הודעות לטיפול')
                     log(step + ' • ' + info.get('status', '') + ' ' + str(info.get('reason','')))
-            if result['status'] != 'success':
-                job['result'] = 'נותרו פריטים לבדיקה או שלבים שלא הושלמו. בדקו את הדוחות והיומן'
+            if result['status'] == 'success_with_pending':
+                job['result'] = 'הפעולה הושלמה עם פריטים לבדיקה'
+            elif result['status'] == 'partial':
+                job['result'] = 'כשל חלקי • חלק מהשלבים לא הושלמו'
             if failed:
                 job['result'] = 'נדרש אימות מול Google עבור ' + ', '.join(failed)
         elif action == 'verify':
@@ -1027,7 +1278,11 @@ def work(action, data):
             path = scope.require_account(identifier(data['account']))
             with operational_lock(scope.runtime):
                 from src.providers.gmail_auth import verified_service
-                verified_service(path, interactive=True, check_search=True)
+                def progress(label):
+                    job['phase'] = label
+                    log(label)
+                verified_service(path, interactive=True, check_search=True, progress=progress)
+                progress('האסימון נשמר • עדכון מצב התיבה')
                 actual = (path/'mailbox.txt').read_text(encoding='utf8').strip()
                 profile(data['account'],dict(verified=actual))
             log('כתובת Gmail אומתה ובדיקת החיפוש הצליחה. לא הורדו הודעות או קבצים')
@@ -1043,11 +1298,19 @@ def work(action, data):
                 run_annual_full(scope,a,year,None,resume_pending=True,refresh_base=True,allowed_years=[year])
             if run_combined(scope,year).get('combined_pending'):
                 raise Notice('האיחוד ממתין למקורות. בדקו את הדוחות')
-        elif action == 'registry':
-            from src.registry_sync import refresh
-            log('עדכון מאגר העמותות הממשלתי')
-            if refresh()['status'] == 'unavailable':
-                raise Notice('המאגר אינו זמין. נסו שוב מאוחר יותר')
+        elif action in ('registry', 'registry-csv'):
+            job['phase'] = 'בדיקת קובץ העמותות' if action == 'registry-csv' else 'עדכון מאגר העמותות הממשלתי'
+            log(job['phase'])
+            with operational_lock(scope.runtime):
+                result = registry_sync.refresh(scope.registry.parent, force=True,
+                                               manual_csv=data if action == 'registry-csv' else None)
+            if result['status'] == 'unavailable':
+                raise Notice(registry_error(result['reason']))
+            job['summary'] = (f"נקראו {result['rows_read']:,} רשומות • אומתו {result['verified']:,} עמותות "
+                              f"• בהסגר {result['quarantined']:,}")
+            if result.get('confirmed_removals'):
+                job['summary'] += f" • {result['confirmed_removals']} מזהים קודמים אינם מופיעים בשתי בדיקות המאגר הרשמי"
+            log(job['summary'])
         else:
             year = year_of(data)
             with operational_lock(scope.runtime) as owner:
@@ -1055,8 +1318,13 @@ def work(action, data):
                     manual_batch(data)
                     log('עיבוד תיבת הקבלות הידניות')
                     counts = run_manual(scope, year, lock_owner=owner, all_affected=True)
+                    report('manual', dict(counts, status='success_with_pending' if counts.get('manual_review') else 'success'))
                     for other in counts['affected_years']:
-                        if other != year and run_combined(scope,other,lock_owner=owner).get('combined_pending'):
+                        if other == year:
+                            continue
+                        combined = run_combined(scope,other,lock_owner=owner)
+                        report(f'combined_{other}', dict(combined, status=combined_status(combined)))
+                        if combined.get('combined_pending'):
                             raise Notice(f'דוח {other} ממתין להשלמת מקורות')
                     job['summary'] = (f"נקלטו {counts['manual_ingested']} • כפילויות {counts['manual_duplicates']} "
                                       f"• לבדיקה {counts['manual_review']} • שנים: " +
@@ -1064,13 +1332,21 @@ def work(action, data):
                     log(f"נקלטו {counts.get('manual_ingested',0)} • לבדיקה {counts.get('manual_review',0)}")
                 log('איחוד דוחות והסרת כפילויות')
                 result = run_combined(scope, year, lock_owner=owner)
+                report(f'combined_{year}', dict(result, status=combined_status(result)))
+                if action == 'combined':
+                    job['summary'] = 'איחוד דוחות שנתיים קיימים • ללא סריקת Gmail'
                 if result.get('combined_pending'):
                     raise Notice('הדוח המאוחד ממתין להשלמת מקורות. בדקו את דוחות החשבונות')
                 log(f"קבלות מאוחדות: {result.get('combined_donations',0)}")
         job['result'] = job['result'] or 'הפעולה הושלמה'
     except Exception as exc:
         job['result'] = explain(exc)
+        if action == 'verify':
+            if isinstance(exc, OSError) and job['phase'].startswith('4/4'):
+                job['result'] = 'בדקו מקום פנוי והרשאות כתיבה בתיקיית הנתונים ונסו שוב'
+            job['result'] = job['phase'] + ' — ' + job['result']
     finally:
+        job['seconds'] = int(time.monotonic()-started)
         log(job['result'])
         job['busy'] = False
         invalidate_views()
@@ -1098,6 +1374,8 @@ def read_only(action, data):
             return previous
         try:
             result = snapshot(year)
+        except RegistryUnavailable as exc:
+            return dict(registryFailure=str(exc), installation=installation_info())
         except Exception as exc:
             if previous and job['busy']:
                 return previous
@@ -1111,7 +1389,16 @@ def read_only(action, data):
     if action == 'export-history':
         return export_history()
     if action == 'pdf':
-        if data.get('review'):
+        if data.get('sha'):
+            from src.sync_state import document_paths
+            a,sha = data['account'],data['sha']
+            if a not in [*accounts(),'manual'] or not re.fullmatch('[a-f0-9]{64}',sha):
+                raise Notice('מקור לא תקין')
+            paths = document_paths(scope.receipts,a,_catalog(scope,a),[sha])
+            if not paths:
+                raise Notice('הקובץ המקורי חסר או השתנה')
+            path = pdf_path(paths[0])
+        elif data.get('review'):
             refs = {}
             snapshot(year,refs)
             path, sha = refs[data['review']]
@@ -1127,6 +1414,17 @@ def read_only(action, data):
 def dispatch(action, data):
     global ticket, scope
     if action == 'status':
+        if scope is not None and not job['busy']:
+            from src.automation import active, history, public_run
+            try:
+                if (scope.runtime/'.automatic.lock').exists():
+                    previous = history(scope)
+                    if previous.get('status') == 'running' and active(scope):
+                        run = public_run(previous, accounts())
+                        return dict(busy=True, automatic=True, started=run['start'][11:19],
+                                    stages=run['stages'], log=[], run=run['start'])
+            except (ValueError, TypeError, OSError, KeyError, AttributeError):
+                pass
         return job.copy()
     if scope is not None and action == 'schedule' and data.get('mode', 'status') == 'status':
         from src.automation import task
@@ -1144,7 +1442,7 @@ def dispatch(action, data):
     try:
         if scope is None:
             if action == 'view':
-                return dict(setup=True, suggested=str(location.DEFAULT))
+                return dict(setup=True, installation=installation_info(), suggested=str(location.DEFAULT))
             if action != 'configure':
                 raise Notice('בחרו תחילה תיקייה לנתונים')
             try:
@@ -1169,7 +1467,8 @@ def dispatch(action, data):
             mode = data.get('mode', 'status')
             if mode == 'enable' and (data.get('confirm') is not True or not data.get('time')):
                 raise Notice('אשרו תחילה את שעת הסריקה ואת בחירת כל החשבונות המחוברים.')
-            with operational_lock(scope.runtime):
+            scope.runtime.mkdir(parents=True, exist_ok=True)
+            with file_lock(scope.runtime/'.automatic.lock'), operational_lock(scope.runtime):
                 if mode == 'enable':
                     accounts_now = connected_accounts(scope)
                     if not accounts_now or accounts_now != data.get('accounts'):
@@ -1195,11 +1494,14 @@ def dispatch(action, data):
             if not previous or previous[0]!=data.get('token') or time.monotonic()-previous[1]>300:
                 raise Notice('יש להציג תכנית עדכנית לפני ההפעלה')
             data = previous[2]
-        elif action not in ('manual','combined','verify','registry','recheck'):
+        elif action not in ('manual','combined','verify','registry','registry-csv','recheck'):
             return tools_action(action,data)
         if action == 'manual' and (not isinstance(data.get('pdfs'),list) or not 1 <= len(data['pdfs']) <= 100):
             raise Notice('בחרו בין קובץ אחד למאה קבצים')
-        job.update(busy=True, run=secrets.token_hex(12), started=time.strftime('%H:%M:%S'),
+        if action == 'registry-csv' and not isinstance(data, bytes):
+            raise Notice('בחרו קובץ CSV מקורי')
+        job.update(busy=True, stages=[], seconds=None, outcome=None, verifying=data.get('account') if action == 'verify' else None,
+                   run=secrets.token_hex(12), started=time.strftime('%H:%M:%S'),
                    stage='', detail='', retry='', mailbox='', lastEvent='', phase='תחילת הפעולה', log=[], result='', summary='')
         threading.Thread(target=work,args=(action,data),daemon=False).start()
         handed = True
@@ -1249,14 +1551,24 @@ class Request(BaseHTTPRequestHandler):
         self.reply((ROOT/'ui.js').read_bytes(),mime='text/javascript; charset=utf-8')
 
     def do_POST(self):
+        upload = self.path == '/registry-csv'
+        content_type = 'application/octet-stream' if upload else 'application/json'
         if (self.headers.get('Host') != HOST or self.headers.get('Origin') != ORIGIN or
-                self.headers.get('X-Local') != key or self.headers.get('Content-Type')!='application/json'):
+                self.headers.get('X-Local') != key or self.headers.get('Content-Type')!=content_type):
             return self.reply({},403)
         try:
             size = int(self.headers['Content-Length'])
-            if not 0 < size <= 42_000_000:
-                raise Notice('בחרו קבצים עד 30 מגה בייט יחד')
-            result = dispatch(self.path[1:],json.loads(self.rfile.read(size)))
+            if upload:
+                if not 0 < size <= registry_sync.MAX_CSV_BYTES:
+                    raise Notice('בחרו CSV עד 100 מגה בייט')
+                raw = self.rfile.read(size)
+                if len(raw) != size:
+                    raise Notice('הקובץ לא התקבל במלואו')
+                result = dispatch('registry-csv', raw)
+            else:
+                if not 0 < size <= 42_000_000:
+                    raise Notice('בחרו קבצים עד 30 מגה בייט יחד')
+                result = dispatch(self.path[1:],json.loads(self.rfile.read(size)))
         except Exception as exc:
             return self.reply({'error':explain(exc)},400)
         self.reply(result,mime='application/octet-stream' if isinstance(result,bytes) else 'application/json')
@@ -1296,10 +1608,25 @@ class LocalServer(ThreadingHTTPServer):
         super().server_bind()
 
 
+def select_port():
+    global PORT, HOST, ORIGIN
+    config = safe_path(ROOT/'port.txt')
+    try:
+        value = config.read_text('utf-8-sig').strip() if config.exists() else '8765'
+    except (OSError, UnicodeError):
+        raise Notice('לא ניתן לקרוא את port.txt. שמרו אותו כקובץ טקסט UTF-8 עם מספר פורט יחיד') from None
+    if not re.fullmatch('[0-9]{4,5}', value) or not 1024 <= int(value) <= 65535:
+        raise Notice('כתבו ב־port.txt מספר יחיד בין 1024 ל־65535, למשל 8766')
+    PORT = int(value)
+    HOST = f'127.0.0.1:{PORT}'
+    ORIGIN = 'http://' + HOST
+
+
 def serve():
     from contextlib import ExitStack
     global scope
     os.chdir(ROOT)
+    select_port()
     for suffix in ('PRIVATE_ROOT','REGISTRY_ROOT','PREVIOUS_ROOT'):
         os.environ.pop('DONATION_RECEIPTS_'+suffix,None)
     safe_path(location.SETTINGS).mkdir(parents=True,exist_ok=True)
@@ -1312,7 +1639,7 @@ def serve():
                     show()
                     return
                 time.sleep(.25)
-            raise Notice('היישום כבר פועל אך עדיין אינו מגיב. המתינו ונסו שוב. אין לסגור סריקה פעילה')
+            raise Notice('התקנה זו כבר פועלת אך אינה מגיבה בפורט שהוגדר. בדקו אם שיניתם את port.txt בזמן העבודה. המתינו ונסו שוב. אין לסגור סריקה פעילה')
         base = location.resolve()
         if base:
             scope = UserScope.open('local',base)
@@ -1323,7 +1650,7 @@ def serve():
         try:
             server = stack.enter_context(LocalServer(('127.0.0.1',PORT),Request))
         except OSError:
-            raise Notice('כתובת היישום תפוסה. סגרו את המופע האחר לאחר סיום העבודה ונסו שוב')
+            raise Notice(f'פורט {PORT} תפוס או חסום. בחרו פורט פנוי אחר בקובץ port.txt ליד start.cmd בתיקייה {ROOT} והפעילו שוב. אין צורך לסגור התקנה אחרת')
         atomic_bytes(location.SETTINGS/'launch',key.encode('ascii'))
         atomic_bytes(location.SETTINGS/'instance', instance.encode('ascii'))
         show()

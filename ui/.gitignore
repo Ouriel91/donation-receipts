@@ -62,6 +62,7 @@
 !/src/section46.py
 !/src/section46_cli.py
 !/src/section46_live.py
+!/src/review_publication.py
 !/src/sync.py
 !/src/sync_review.py
 !/src/sync_state.py

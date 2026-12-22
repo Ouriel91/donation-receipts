@@ -56,7 +56,7 @@ def historical_review_counts(consolidated, legacy, published_docs, *, require_so
     return counts
 
 
-def publish(receipts_dir, reports_dir, accounts_dir, account, year, root, *, plan=False, allowed_years=None, full_report=False, resume_processing=False, refresh_base=False, public_registry=None, user=None, identity_scope=None, prepared_catalog=None, manual_review=None, report_stamps=None, incremental=False):
+def publish(receipts_dir, reports_dir, accounts_dir, account, year, root, *, plan=False, allowed_years=None, full_report=False, resume_processing=False, refresh_base=False, public_registry=None, user=None, identity_scope=None, prepared_catalog=None, manual_review=None, report_stamps=None, incremental=False, review_targets=None):
     """Reconcile ALL account documents and tax years; year is the requested report.
 
     Extraction catalog IDs may be pending. Only the index inside an atomically
@@ -77,7 +77,7 @@ def publish(receipts_dir, reports_dir, accounts_dir, account, year, root, *, pla
                                       resume=resume_processing, refresh_base=refresh_base)
     else:
         catalog_path, state = catalog_documents(receipts_dir, account, root, config, read_only=plan)
-    if not plan and (manual or incremental):
+    if not plan and review_targets is None and (manual or incremental):
         from src.sync_state import stage_saved_table_amounts, stage_saved_tax_layout
         years_to_refresh = ({year} if manual else
                             {date.year for item in state['documents'].values()
@@ -171,6 +171,8 @@ def publish(receipts_dir, reports_dir, accounts_dir, account, year, root, *, pla
                    in {'existing', 'not-donation'} for key in keys):
                 continue
             published = set().union(*(published_docs[k] for k in keys if k in published_docs))
+            if review_targets is not None and not published and keys.isdisjoint(review_targets):
+                continue  # Never promote an unrelated pending receipt.
             if len(published) > 1:
                 if not same_historical_review(historical_entries, published):
                     raise SyncError('historical_consolidation_conflict', 'Historical donations now match; manual reconciliation required before publication')
@@ -263,12 +265,14 @@ def publish(receipts_dir, reports_dir, accounts_dir, account, year, root, *, pla
         emit('REGISTRY', 'cache_loaded')
         stage('SECTION46')
         live = LiveSection46(root / 'section46-live.json', registry)
+        if review_targets is not None:
+            live.allowed_requests = set()
         # Prepare each organization against ALL tax years before rendering any
         # one year; a cache-covered early year must not suppress a needed check
         # for another year through LiveSection46.seen.
         dates, names = defaultdict(set), {}
         for tax_year, book in workbooks.items():
-            if scoped_full and tax_year != year:
+            if (scoped_full or review_targets is not None) and tax_year != year:
                 continue
             metas = [metadata(ws, row) for ws, row in book['rows'].values()]
             metas += [item.metadata for item in book['additions'].values()]
@@ -278,6 +282,8 @@ def publish(receipts_dir, reports_dir, accounts_dir, account, year, root, *, pla
                 if date and re.fullmatch(r'[0-9]{9}', number):
                     dates[number].add(date)
                     names[number] = meta.organization_name
+        if review_targets is not None:
+            live.seen.update(dates)
         emit('SECTION46', 'begin', organizations_total=len(dates))
         for number_index, (number, donated_dates) in enumerate([] if full_report else dates.items(), 1):
             cached = [live.registry.lookup_tax(number, date) for date in donated_dates]
@@ -295,16 +301,17 @@ def publish(receipts_dir, reports_dir, accounts_dir, account, year, root, *, pla
             if not rows and not book['additions'] and not ((full_report or manual) and tax_year == year):
                 continue
             stage('EXCEL')
-            corrections = Counter()
+            corrected = set()
+            corrections = {'staged': 0, 'corrected': corrected}
             if incremental or (full_report or manual) and tax_year == year:
                 corrections['staged'] = sync_approved_identifiers(
                     entries, rows, state, assignments, year=tax_year,
-                    legacy=account == 'primary' and tax_year == 2026,
+                    legacy=account == 'primary' and tax_year == 2026, corrected=corrected,
                 )
             if layout:
-                corrections['staged'] += apply_verified_table_amounts(entries, rows, state, Path(receipts_dir) / account, tax_year)
+                corrections['staged'] += apply_verified_table_amounts(entries, rows, state, Path(receipts_dir) / account, tax_year, corrected=corrected)
                 from src.sync_workbook import apply_verified_tax_layout
-                corrections['staged'] += apply_verified_tax_layout(entries, rows, state, Path(receipts_dir) / account, tax_year)
+                corrections['staged'] += apply_verified_tax_layout(entries, rows, state, Path(receipts_dir) / account, tax_year, corrected=corrected)
             if full_report:
                 # The base XLSX is complete before this phase. Keep global Dedup
                 # and organization date coverage; enrich existing report rows one
@@ -398,8 +405,14 @@ def publish(receipts_dir, reports_dir, accounts_dir, account, year, root, *, pla
                     backup_dir=root/'report-backups'/account/str(tax_year) if layout else None)
                 counts['corrections_published'] += corrections['staged']
                 counts['reports_updated'] += 1
+                counts[f'changed_year_{tax_year}'] = 1
                 emit('PUBLISH', 'complete', reports_updated=counts['reports_updated'])
             if report_stamps is not None and book['path'].is_file():
+                retained = set(active_rows) & book['prior_ids']
+                counts['receipts_corrected'] += len(retained & corrected)
+                counts['receipts_reused'] += len(retained - corrected)
+                counts['reports_checked'] += 1
+                counts['unchanged_reports'] += int(not changed)
                 from src.sync_workbook import interactive_signature
                 name = book['path'].relative_to(safe_path(reports_dir)).as_posix()
                 report_stamps[name] = {

@@ -22,11 +22,13 @@ def auth_code(exc):
         return 'authentication_required'
 
 
-def verified_service(account_dir: Path, *, interactive=False, check_search=False):
+def verified_service(account_dir: Path, *, interactive=False, check_search=False, progress=None):
     from src.providers.gmail_provider import verify_mailbox
     token = safe_path(account_dir / 'token.json')
     dirty = False
     if interactive:
+        if progress:
+            progress("1/4 • אישור הרשאת קריאה בחלון Google")
         flow = InstalledAppFlow.from_client_secrets_file(
             str(safe_path(account_dir / 'credentials.json')), SCOPES)
         creds = flow.run_local_server(port=0, timeout_seconds=180,
@@ -50,9 +52,13 @@ def verified_service(account_dir: Path, *, interactive=False, check_search=False
     if not creds.valid or not creds.refresh_token:
         raise SyncError('authentication_required', 'Reconnect Gmail')
     try:
+        if progress:
+            progress("2/4 • התאמת כתובת התיבה לפרופיל Gmail")
         service = build('gmail', 'v1', credentials=creds)
         verify_mailbox(service, account_dir)
         if check_search:
+            if progress:
+                progress("3/4 • בדיקת חיפוש דרך Gmail API")
             service.users().messages().list(userId='me', q='newer_than:1d has:attachment filename:pdf',
                                             fields='resultSizeEstimate', maxResults=1).execute()
     except Exception as exc:
@@ -60,5 +66,7 @@ def verified_service(account_dir: Path, *, interactive=False, check_search=False
             raise SyncError('authentication_required', 'Reconnect Gmail') from None
         raise
     if dirty:
+        if progress:
+            progress("4/4 • שמירת אסימון הגישה בתיקייה הפרטית")
         atomic_bytes(token, creds.to_json().encode('utf-8'))
     return service

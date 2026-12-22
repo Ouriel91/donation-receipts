@@ -174,7 +174,7 @@ class LiveSection46:
                 and (evidence['message'] == NOT_FOUND or
                      timedelta(0) <= now.date() - date.fromisoformat(evidence['message']['as_of_date']) < self.ttl))
 
-    def prepare(self, number, extracted_name=None, *, identity_only=False, recheck_unrecognized=False):
+    def prepare(self, number, extracted_name=None, *, identity_only=False, recheck_unrecognized=False, defer_result=False):
         identifier(number)
         if number in self.seen:
             return
@@ -242,7 +242,8 @@ class LiveSection46:
                 diagnostic = {'code': code}
             record['last_attempt_diagnostic'] = diagnostic
             self.counts['api_errors'] += 1
-        atomic_json(self.path, self.state)
+        if not defer_result:
+            atomic_json(self.path, self.state)
 
     def diagnostics(self):
         """Aggregate-only report, including old failures whose causes were lost."""

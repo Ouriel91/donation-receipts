@@ -43,7 +43,7 @@ For name lookup, load the [Ministry of Justice association registry](https://dat
 .\.venv\Scripts\python.exe -m src.registry_sync
 ```
 
-Repeat periodically. The normal refresh checks weekly when invoked. If unavailable, check the status and retry later or download the official CSV and use `--manual-csv "associations.csv"` with the same command. Keep the local snapshot private. An empty or outdated registry limits name matching and verification. Registry membership alone cannot establish approval.
+The existing daily automation checks the local cache and invokes a due refresh after seven UTC calendar days. Manual imports do not delay official checks. Use --force for an immediate official attempt. On HTTP 403 from the CSV endpoint the app can read a complete projection from the same government DataStore resource. The names refresh makes no Section 46 requests. If unavailable, check the status and retry later or download the official CSV and use `--manual-csv "associations.csv"` with the same command. Keep the local snapshot private. An empty or outdated registry limits name matching and verification. Registry membership alone cannot establish approval.
 
 Live checks submit association numbers to openapi.taxes.gov.il. The returned interval may cover only part of the organization's history. Treat unavailable, ambiguous, stale or missing evidence as unresolved. A current absence does not establish historical denial. Verify the donation date and supporting evidence independently.
 

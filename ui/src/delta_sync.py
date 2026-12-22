@@ -897,11 +897,13 @@ def _publication_catalog(root, account):
 
 def _publish_scoped_delta(state, state_path, receipts_dir, reports_dir, accounts_dir, root,
                           account, year, allowed_years, public_registry, user, identity_scope,
-                          report_stamps, prepared):
+                          report_stamps, prepared, *, review_targets=None):
     from src.sync import publish
 
     catalog_path, catalog = prepared
     for sha, item in state['documents'].items():
+        if review_targets is not None and sha not in review_targets:
+            continue
         saved = catalog['documents'].get(sha)
         if saved is None:
             if 'metadata' not in item or item['stage'] in {'review_existing', 'review_not_donation'}:
@@ -931,7 +933,7 @@ def _publish_scoped_delta(state, state_path, receipts_dir, reports_dir, accounts
     counts = publish(receipts_dir, reports_dir, accounts_dir, account, year, root,
                      allowed_years=allowed_years, public_registry=public_registry, user=user,
                      identity_scope=identity_scope, prepared_catalog=prepared,
-                     report_stamps=report_stamps, incremental=True)
+                     report_stamps=report_stamps, incremental=True, review_targets=review_targets)
     # Workbook proof, never the catalog assignment, acknowledges publication.
     proven = {}
     from src.user_scope import annual_report
@@ -953,6 +955,8 @@ def _publish_scoped_delta(state, state_path, receipts_dir, reports_dir, accounts
             finally:
                 wb.close()
     for sha, item in state['documents'].items():
+        if review_targets is not None and sha not in review_targets:
+            continue
         saved = catalog['documents'].get(sha, {})
         if sha in proven and document_paths(receipts_dir, account, catalog, [sha]):
             status = proven[sha]
@@ -965,6 +969,10 @@ def _publish_scoped_delta(state, state_path, receipts_dir, reports_dir, accounts
               saved.get('review_decision', {}).get('action') not in {'not-donation', 'existing'}):
             reason = saved['publication_pending']
             item.update(stage='review_deferred_year' if reason == 'deferred_tax_year' else 'review', reason=reason)
+    if review_targets is not None:
+        if review_targets.intersection(state['documents']):
+            atomic_json(state_path, state)
+        return counts
     for item in state['messages'].values():
         if (item.get('reason') == 'legacy_publication_handoff' and not item.get('missing_legacy_sources')
                 and item.get('documents') and all(sha in proven for sha in item['documents'])):
@@ -1129,7 +1137,9 @@ def run_delta(*, provider, receipts_dir, reports_dir, accounts_dir, manifest_pat
             result = publish_pending(state, state_path, receipts_dir, reports_dir, root, config, allowed, now, baseline_year=year if baseline else None, public_registry=public_registry, identity_scope=identity_scope,
                                  report_stamps=report_stamps)
         if shared_publication:
-            result.update(messages_discovered=len(messages),
+            result.update(messages_checked=len({m['message_id'] for m in messages}),
+                          new_messages=len({m['message_id'] for m in messages} - prior_messages),
+                          messages_discovered=len(messages),
                           repeated_messages=sum(message.get('message_id') in prior_messages for message in messages),
                           documents_retained=len(prior_documents),
                           documents_discovered=len(state['documents'].keys() - prior_documents),
