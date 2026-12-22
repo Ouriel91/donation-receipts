@@ -223,6 +223,42 @@ REVIEWED_SYNTHETIC_SOURCES.update({
 # Only named UI entry points pass into normal text inspection.
 UI_TEXT_PATHS = frozenset(('ui-tests/browser.cjs', 'ui/icon.svg', 'ui/install.cmd', 'ui/run.cmd', 'ui/start.cmd', 'ui/ui.html', 'ui/ui.js'))
 
+# v0.1.1-beta reviewed schema sources and offline fixtures. Keep historical pins.
+REVIEWED_SYNTHETIC_SOURCES.setdefault('ui-tests/browser.cjs', set()).add('4c3cc3ae83596c74eb71652be7c1b95be0ce28e2b0cf1a7344c74758b215d8df')
+REVIEWED_SYNTHETIC_SOURCES.setdefault('ui-tests/test_acceptance_phase5.py', set()).add('f2d589ee89be07e351391faae5c36e4209c6a218f07c8cef58bb97b8d1b7c397')
+REVIEWED_SYNTHETIC_SOURCES.setdefault('ui-tests/test_hardening.py', set()).add('f2000a02d7c8bfe65c927cd4eb3b01a12c071be5a229baef158a62d594f2cea1')
+REVIEWED_SYNTHETIC_SOURCES.setdefault('ui-tests/test_more.py', set()).add('268ed032c6dded4f27ded3b23738725e33c23b1530af55d23e123fdd2758ceac')
+REVIEWED_SYNTHETIC_SOURCES.setdefault('ui-tests/test_phase1.py', set()).add('b4a933ef89616b1ef506453a4fb9b3816d02ca02a68e9dbd568d895576bc88c5')
+REVIEWED_SYNTHETIC_SOURCES.setdefault('ui-tests/test_registry_phase2.py', set()).add('478348ad7c7a766deb74c4c5a1bb9e17ad16f877fcfadd420aa337af2ed0a3cc')
+REVIEWED_SYNTHETIC_SOURCES.setdefault('ui-tests/test_review_phase3.py', set()).add('9dfc5bd2a14df4f8e67559b63f5b88ab4a362b2b96258604ec6f9e2ae2b78119')
+SYNTHETIC_BINARIES['ui/help/accounts.png'] = (SYNTHETIC_BINARIES['ui/help/accounts.png'], '36c10c899c7eb497baf2499e2f00cd497baae091cc576c76f7eb7279fc64acf1')
+SYNTHETIC_BINARIES['ui/help/automation.png'] = (SYNTHETIC_BINARIES['ui/help/automation.png'], 'dd39135007195b382e602b29ddb6c54648e97dbc1e57a777478ac4ebdc3701ba')
+SYNTHETIC_BINARIES['ui/help/dashboard.png'] = (SYNTHETIC_BINARIES['ui/help/dashboard.png'], 'f4ec39d3cac484ef383d63b43c03bb6b7cb91b78a86bdabe5be33339c7642aca')
+SYNTHETIC_BINARIES['ui/help/delta.png'] = (SYNTHETIC_BINARIES['ui/help/delta.png'], '839a36fb33910291bb56ece370d2923aeec29d0ca607b13ec1a45ffad7b38f8f')
+SYNTHETIC_BINARIES['ui/help/history.png'] = (SYNTHETIC_BINARIES['ui/help/history.png'], 'af819ae84e7a9b45fa0352d0928d65939d42e58cf909c73f985c62d2e47b4327')
+SYNTHETIC_BINARIES['ui/help/review.png'] = (SYNTHETIC_BINARIES['ui/help/review.png'], 'db96af4faa849f7ee25c75a1380eae56b286928e09e6bda0c8f59ab4c39541e9')
+SYNTHETIC_BINARIES['ui/help/scan.png'] = (SYNTHETIC_BINARIES['ui/help/scan.png'], 'd75c5aead15b888308ea8d431ebc235c8ab8e2801e566d143b0a016ebfcb052f')
+SYNTHETIC_BINARIES['ui/help/submit.png'] = (SYNTHETIC_BINARIES['ui/help/submit.png'], 'eb490a7f20e302db4b4b330df3d75027525f4f46c6974f35c8b1f27fdc5efa8c')
+SYNTHETIC_BINARIES['ui/help/upload.png'] = (SYNTHETIC_BINARIES['ui/help/upload.png'], '65da0da0fa563582773155c3d4e966a73c7f75a51f2729a7336bf2fde36f565b')
+REVIEWED_SYNTHETIC_SOURCES.setdefault('ui/src/association_correction.py', set()).add('63172ac6936cda8ba601f0c8800dea54a169a0e8bb1d58736e92b850291fde56')
+REVIEWED_SYNTHETIC_SOURCES.setdefault('ui/src/automation.py', set()).add('1d750d78a6c08e0a9e20945ed2d3a21d5d18b309fca88e2ba5b5e21b90b0e204')
+REVIEWED_SYNTHETIC_SOURCES.setdefault('ui/src/combined_report.py', set()).add('f33e0646fe4e813f3bb24fd5088e5c176077c67997b8d74388dcf2a398857655')
+REVIEWED_SYNTHETIC_SOURCES.setdefault('ui/src/delta_sync.py', set()).add('cb9f4cc81cfb13c76feb20608a232241dbea5ac4fbe1a3ad75f888d9383c8b07')
+REVIEWED_SYNTHETIC_SOURCES.setdefault('ui/src/installation.py', set()).add('9a51d715aa4c38de8bb11ba63082c00cd097ec911a2f8bf79c9fb70cc3a2641e')
+REVIEWED_SYNTHETIC_SOURCES.setdefault('ui/src/manual_receipts.py', set()).add('9b8d1641ed54ae95644e52acf64298b92b109d72b3e614cb81dc4033b393fd2b')
+REVIEWED_SYNTHETIC_SOURCES.setdefault('ui/src/organization_cache.py', set()).add('f63fa8f04ef63356f2bc09a26e86d5f3eb07ebcdd12b06ddf886a2eecdd7626d')
+REVIEWED_SYNTHETIC_SOURCES.setdefault('ui/src/providers/gmail_auth.py', set()).add('e52edc03e5ba0d4554afbe1836979d4d7b4174c8996574a78d404c185f1c30b4')
+REVIEWED_SYNTHETIC_SOURCES.setdefault('ui/src/registry_sync.py', set()).add('ce84c82c1e940b3ccf3985eca0743a33ecdcef7dfbde3d6c0f9d2d5314df8184')
+REVIEWED_SYNTHETIC_SOURCES.setdefault('ui/src/review_publication.py', set()).add('002223d28dd5cc7fdf9e32de3eaae9b302079cf8bc7ca2e683cfff2d2ed85676')
+REVIEWED_SYNTHETIC_SOURCES.setdefault('ui/src/section46_live.py', set()).add('c5c049a1351f17d7f88acd46781cbbe8e6e956dd236e86e81788b97467a20a44')
+REVIEWED_SYNTHETIC_SOURCES.setdefault('ui/src/sync.py', set()).add('b22336bbd8c91b4ec08ead30331f1c8affdd1dde9055f63c3b51dc89615703c0')
+REVIEWED_SYNTHETIC_SOURCES.setdefault('ui/src/sync_review.py', set()).add('2fe506238d7b65f3c53e5973498bbda9e2907f76201bd153375bebbe93e84efe')
+REVIEWED_SYNTHETIC_SOURCES.setdefault('ui/src/sync_state.py', set()).add('16b1f7a8e0a54e6f1aa2ec7b778be47b68549e01e4e77fd8174b4e44c2a049f5')
+REVIEWED_SYNTHETIC_SOURCES.setdefault('ui/src/sync_workbook.py', set()).add('90d9646abdff95dc06805885884dbf803b319ed50b2279cd983d9a15dcdf6d27')
+REVIEWED_SYNTHETIC_SOURCES.setdefault('ui/ui.js', set()).add('185deae9cf47e92b9a355930e7490dda0ed0c31865b610f1210600e1770e0ad5')
+REVIEWED_SYNTHETIC_SOURCES.setdefault('ui/web_ui.py', set()).add('3801c30da2ee77704cef59a7d80bf56b4586ad0e159e12f12f13e678327e6e72')
+
+
 def _marker(text):
     key = '["\\\']?(?:' + '|'.join(sorted(PRIVATE_KEYS)) + ')["\\\']?'
     pattern = '(?<![A-Za-z0-9_-])' + key + '\\s*(?::|=|>)' + '|<' + key + '(?=\\s|/|>)' + '|^[ \\t]*\\[\\[?\\s*' + key + '(?=\\s*[\\].])' + '|^[ \\t]*' + key + '\\s*\\.[\\w.-]+\\s*='
@@ -302,7 +338,9 @@ def _check_blob(name, raw, mode):
     if SECRET.search(raw.decode('latin-1')):
         return 'secret_or_binary_content'
     if name in SYNTHETIC_BINARIES:
-        return None if hashlib.sha256(raw).hexdigest() == SYNTHETIC_BINARIES[name] else 'modified_synthetic_binary'
+        pin = SYNTHETIC_BINARIES[name]
+        accepted = (pin,) if isinstance(pin, str) else pin
+        return None if hashlib.sha256(raw).hexdigest() in accepted else 'modified_synthetic_binary'
     if path.suffix.lower() not in TEXT_SUFFIXES and path.name not in SAFE_NAMES and name not in UI_TEXT_PATHS:
         return 'unrecognized_file_type'
     try:

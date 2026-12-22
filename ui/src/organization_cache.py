@@ -287,7 +287,9 @@ class OrganizationCache:
         if self._dirty:
             raise ValueError("Save pending tax edits before importing registry")
         from src.registry_csv import parse_csv
-        raw = Path(csv_path).read_bytes()
+        # Sync supplies the exact validated bytes, avoiding a second file read
+        # between completeness checks and publication. CLI callers pass a path.
+        raw = csv_path if isinstance(csv_path, bytes) else Path(csv_path).read_bytes()
         snapshot = parse_csv(raw, imported_at=self._now(), encoding=encoding,
                              recover_malformed=recover_malformed)
         self._validate_registry(snapshot)

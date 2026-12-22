@@ -115,7 +115,7 @@ def _applied_identifier_proof(entry, index_entry, sha, field, value):
 
 
 def refresh_selected_identifiers(receipts_dir, reports_dir, accounts_dir, account, root, year, selected, *,
-                                 preview=False, public_registry=None, lock_owner=None):
+                                 preview=False, public_registry=None, lock_owner=None, selected_issuer=None):
     """Read verified PDFs and compare to their unique indexed publication."""
     from src.account_config import load_account_config
     from src.report_layout import _report_field_columns
@@ -227,16 +227,18 @@ def refresh_selected_identifiers(receipts_dir, reports_dir, accounts_dir, accoun
                 if (readable and set(index[key]['documents']) == {sha} and public_registry is not None
                         and 'registration_number' in published and cached.receipt_number
                         and 'registration_number' not in entry.get('verified_identifier_updates', {})
-                        and not extracted.registration_number):
+                        and (not extracted.registration_number or selected_issuer is not None)):
                     from src.association_correction import source_association_proposal
                     from src.receipt_deduplication import receipt_amount
-                    evidence = source_association_proposal(source, public_registry)
+                    evidence = source_association_proposal(source, public_registry, selected=selected_issuer)
                     if digest(source.read_bytes()) != sha:
                         raise SyncError('identifier_source_changed', 'Source changed during extraction')
                     registered = published['registration_number']
                     read = evidence.get('receipt', {}) if evidence else {}
                     amount = receipt_amount(read.get('amount', extracted.amount))
                     if (evidence and registered in ('', evidence['original'])
+                            and extracted.registration_number in ('', evidence['original'], selected_issuer)
+                            and registered != evidence['registry']['registration_number']
                             and cached.registration_number in ('', evidence['original'])
                             and read.get('number', extracted.receipt_number) == cached.receipt_number
                             and read.get('date', extracted.receipt_date) == cached.receipt_date
@@ -359,7 +361,8 @@ def review_identifiers(receipts_dir, account, root, year, decisions=(), *,
                 from src.association_correction import source_association_proposal
                 from src.receipt_deduplication import _identity
                 source = document_paths(receipts_dir, account, state, (sha,))[0]
-                evidence = source_association_proposal(source, public_registry or root / 'organizations.json')
+                evidence = source_association_proposal(source, public_registry or root / 'organizations.json',
+                                                       selected=proposal.get('evidence',{}).get('selected'))
                 if (not evidence or evidence != proposal.get('evidence')
                         or evidence['registry']['registration_number'] != value
                         or digest(source.read_bytes()) != sha):
@@ -390,7 +393,9 @@ def review_identifiers(receipts_dir, account, root, year, decisions=(), *,
                 'value': value, 'before': published_before,
             }
             if field == 'registration_number':
-                entry['verified_identifier_updates'][field]['evidence'] = evidence
+                entry['verified_identifier_updates'][field].update(
+                    evidence=evidence, reviewed_at=datetime.now(timezone.utc).isoformat(),
+                    document_sha256=sha, publication=proposal['publication'])
             del entry['identifier_refresh']['proposals'][field]
 
         for sha, publication, value, reason in clear_manual_tax:

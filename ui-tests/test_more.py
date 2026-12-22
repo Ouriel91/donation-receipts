@@ -7,12 +7,18 @@ from src import automation,reporting
 
 def test_package(context):
     scope,view,req=context
+    from test_review_phase3 import evidence
+    proof=json.loads(evidence()['proofText'])
+    proof['approval_periods']=[['2025-01-01','2026-12-31']]
+    web_ui.OrganizationCache(scope.registry).store_tax_evidence(proof)
     row=view['rows'][0]
-    row.update(day='01/01/2026',org='דוגמה',status='ok',source='manual',proof=[])
+    row['number']=proof['registration_number']
+    row.update(day='01/01/2026',org='דוגמה',status='ok',source='manual',proof=[proof])
     pdf=scope.project/'example.pdf'
     pdf.write_bytes(b'%PDF-1.4\n%%EOF')
     with patch.object(web_ui,'scope',scope),patch.object(web_ui,'snapshot',return_value=view),patch.object(web_ui,'receipt_source',return_value=(pdf,web_ui.digest(pdf.read_bytes()))),patch.object(web_ui,'check_publication') as check:
         for y in (2025,2026,2026):
+            row.update(iso=f'{y}-01-01',day=f'01/01/{y}')
             web_ui.make_package(dict(year=y,revision='rev',selection=['id']))
         assert check.call_count==3
         assert len(list(scope.exports.glob('2026/*')))==2

@@ -73,6 +73,9 @@ def apply_decisions(state, decisions, report, receipts_dir, account, year):
                     raise SyncError('review_amount_invalid','Human amount must be valid and positive')
                 entry['donation_amount_override']=decision['amount'];changed=True
             if not changed:raise SyncError('review_fields_missing','Provide actual receipt date or amount')
+            record.update(original={'date':meta.receipt_date,'amount':meta.amount},
+                          corrected={k:decision[k] for k in ('date','amount') if k in decision},
+                          document_sha256=key)
             entry['stage']='extracted'
         else:raise SyncError('review_action_invalid','Unknown explicit review action')
         entry.setdefault('review_history',[]).append(record)

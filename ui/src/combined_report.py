@@ -66,6 +66,29 @@ def _catalog(scope, account):
     return {'documents': documents, 'manual_exclusion_history': exclusions, 'decisions': decisions}
 
 
+def source_expected(scope, account, year, reports, catalog):
+    """An account existing today does not imply a report for every prior year."""
+    from src.sync_state import effective_metadata
+    source = annual_report(scope.reports, account, year).relative_to(scope.reports).as_posix()
+    combined = annual_report(scope.reports, 'combined', year).relative_to(scope.reports).as_posix()
+    prior = reports.get(combined, {})
+    if (source in reports or prior.get('consumed_sources', {}).get(source, {}).get('workbook_sha256')
+            or any(row[0] == account for row in prior.get('contributors', []))):
+        return True
+    entries = list(catalog['documents'].values())
+    if account == 'manual':
+        intake = safe_path(scope.runtime / 'manual-intake.json')
+        if intake.is_file():
+            entries.extend(json.loads(intake.read_bytes())['documents'].values())
+    for entry in entries:
+        if entry.get('metadata') and (entry.get('logical_id') or entry.get('stage') in
+                                     ('extracted', 'validated', 'published', 'published_recheck')):
+            day = donation_date(effective_metadata(entry))
+            if day and day.year == year:
+                return True
+    return False
+
+
 def _read(scope, account, year, catalog=None):
     path = annual_report(scope.reports, account, year)
     if not path.is_file():
@@ -303,7 +326,8 @@ def run_combined(scope, year, *, lock_owner=None):
         intent_path = safe_path(scope.runtime / f'combined-{year}-intent.json')
         _migrate_combined_name(path, year)
         previous, before, original = _previous(path)
-        prior = read_run_state(scope.runtime)['reports'].get(name, {})
+        reports = read_run_state(scope.runtime)['reports']
+        prior = reports.get(name, {})
         uncertain_contributors = []
         if intent_path.is_file():
             intent = json.loads(intent_path.read_bytes())
@@ -353,7 +377,10 @@ def run_combined(scope, year, *, lock_owner=None):
                 pdf: sha for row in rows for pdf, sha in row.path_hashes
             })
             items.extend(rows)
-            queue.extend(review)
+            # Keep the input fingerprint compatible with existing workbooks.
+            # An absent, never-published source is coverage, not a receipt.
+            if snapshot is not None or source_expected(scope, account, year, reports, catalog):
+                queue.extend(review)
         available = {(row.account, key): row.hashes
                      for row in items for key in (row.publication, *row.aliases)}
         blocked = [source for source, (_, expected) in required.items()
@@ -487,4 +514,6 @@ def run_combined(scope, year, *, lock_owner=None):
             atomic_json(intent_path, {'version': 1, 'year': year, 'previous_sha256': digest(before),
                         'report': acknowledged})
         report_stamps[name] = acknowledged
-        return {'combined_donations': len(rows), 'combined_review': len(queue)}
+        return {'combined_donations': len(rows), 'combined_review': len(queue),
+                'combined_copies': len(contributors) - len({key for key, _ in contributors.values()}),
+                'reports_checked': 1, 'reports_updated': int(changed), 'unchanged_reports': int(not changed)}
