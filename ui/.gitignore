@@ -29,6 +29,7 @@
 !/src/association_correction.py
 !/src/attachment_saver.py
 !/src/combined_report.py
+!/src/delta_reconcile.py
 !/src/delta_sync.py
 !/src/donation_payment_layout.py
 !/src/excel_compat.py

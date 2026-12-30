@@ -106,6 +106,9 @@ def operational_lock(root, *, owner=None):
         return
     root.mkdir(parents=True, exist_ok=True)
     with file_lock(root / '.operation.lock'):
+        # Only the active repair owner may nest COMBINED while this marker exists.
+        if safe_path(root / 'delta-repair-pending.json').exists():
+            raise ValueError('Interrupted repair. Restore the matched snapshot before continuing')
         token = object()
         context = _active_operations.set((*held, (os.getpid(), root, token)))
         try:

@@ -48,3 +48,7 @@ The app stores sensitive unencrypted data locally. Keep backups private. Existin
 A closed browser can reconnect while the server is running. A stopped process requires an authorized restart and checkpoint recovery. Only one local instance can bind the default port. Inspect pending reviews, eligibility, payer identity and digital records before submitting anything. Preparing a package does not file a return.
 
 See [dependency inventory](DEPENDENCIES.md) and [distribution restrictions](THIRD_PARTY_NOTICES.md). The source ZIP is unsigned. Verify the SHA-256 against the release checksum.
+
+## תיקון עדכון מצטבר לאחר גרסת הבטא
+
+עותקים מאומתים של אותה תרומה נספרים פעם אחת. אם שתי שורות כבר פורסמו, הסנכרון עשוי להיעצר עד לגיבוי, תצוגה מקדימה ואישור התיקון המקומי. שורות כפולות נשמרות מוסתרות עם התיקונים הידניים שלהן.
