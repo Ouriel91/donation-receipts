@@ -706,8 +706,12 @@ def apply_group_copy_preference(entries, rows, state, receipts_base):
             candidates.append((sha, path, receipts_base.name, state['documents'].get(sha, {})))
         preferred = verified_copy_source(candidates, _identity(published))
         if preferred is None:
-            continue
-        sha = digest(preferred.read_bytes())
+            sha = _verified_reissue([key], rows, entries, state, receipts_base)
+            if not sha:
+                continue
+            preferred = next(path for path in paths if digest(path.read_bytes()) == sha)
+        else:
+            sha = digest(preferred.read_bytes())
         if sha not in entry['documents']:
             continue
         # Only add verified complementary reporting evidence. Preserve a
@@ -789,73 +793,87 @@ def _original_copy_pairs(rows, entries, state, receipts_base):
             if len(values) == len(pairs[values[0][0]]) == 1}
 
 
-def _verified_identity_pairs(rows, entries, state, receipts_base):
-    """Different PDF bytes can represent one receipt. Require independent source proof.
-
-    Do not guess from hashes or filenames; no merge on competing identities,
-    missing source evidence, manual identity edits, or explicit distinct decisions.
-    """
-    from src.receipt_deduplication import _identity, _consistent_optional_fields
+def _verified_reissue(keys, rows, entries, state, base):
+    """Require matching workbook, catalog and freshly extracted PDF identities."""
+    from src.receipt_deduplication import _identity
     from src.report_layout import _report_field_columns
 
-    candidates = defaultdict(list)
-    for key, pair in rows.items():
-        core = _identity(metadata(*pair))
-        if None not in core:
-            candidates[core].append(key)
-    pairs = {}
-    for core, keys in candidates.items():
-        if len(keys) != 2:  # No ambiguous bridge or multi-publication guess.
-            continue
-        verified = []
-        for key in keys:
-            entry = entries[key]
-            ws, row = rows[key]
-            # Restrict auto reconciliation to managed, unambiguous publications.
-            if (not entry.get('owned_source_fields') or len(entry['documents']) != 1
-                    or entry.get('historical_review') or entry.get('historical_manual_conflicts')
-                    or entry.get('identifier_approvals')):
-                break
-            columns = _report_field_columns(ws)
-            if any(field not in columns or ws.cell(row, columns[field]).comment
-                   or ws.cell(row, columns[field]).data_type in ('f', 'b', 'e')
-                   for field in ('registration_number', 'receipt_number', 'receipt_date', 'amount',
-                                 'tax_report_number', 'donor_id')):
-                break
-            doc = entry['documents'][0]
+    records = []
+    names = []
+    fields = ('registration_number', 'receipt_number', 'receipt_date', 'amount',
+              'tax_report_number', 'donor_id')
+    for key in keys:
+        entry = entries[key]
+        ws, row = rows[key]
+        columns = _report_field_columns(ws)
+        if (not entry.get('owned_source_fields') or not entry['documents']
+                or entry.get('historical_review') or entry.get('historical_manual_conflicts')
+                or entry.get('identifier_approvals') or entry.get('reviewed_oc_pair')):
+            return None
+        for field in fields:
+            if field not in columns:
+                return None
+            cell = ws.cell(row, columns[field])
+            if cell.comment or cell.data_type in ('f', 'b', 'e'):
+                return None
+            if field == 'tax_report_number' and not cell.value and entry.get('managed', {}).get(COLUMN_HEADERS_HE[field]):
+                return None
+        published = metadata(ws, row)
+        core = _identity(published)
+        if None in core:
+            return None
+        sources = []
+        for doc in entry['documents']:
             item = state['documents'].get(doc, {})
-            if (not item.get('metadata') or item.get('review_decision', {}).get('action') == 'distinct'
-                    or item.get('verified_identifier_updates') or item.get('donation_amount_override') is not None
+            if (not item.get('metadata') or item.get('review_decision', {}).get('action') in
+                    {'distinct', 'existing', 'not-donation'} or item.get('verified_identifier_updates')
+                    or item.get('donation_amount_override') is not None
                     or item.get('donation_date_override') is not None):
-                break
+                return None
             extracted = effective_metadata(item)
-            if _identity(extracted) != core:
-                break
-            paths = document_paths(receipts_base.parent, receipts_base.name, state, [doc])
-            if not paths:
-                break
-            proof = _oc_pdf_evidence(paths[0], receipts_base.name, core[2].year, doc)
-            if not proof or proof[0] != core:
-                break
-            published = metadata(ws, row)
-            if any(getattr(published, field) != getattr(extracted, field)
-                   or (getattr(published, field) and getattr(published, field) != getattr(proof[1], field))
-                   for field in ('tax_report_number', 'donor_id')):
-                break
-            verified.append((key, doc, proof[1], published,
-                             [name for path in paths for name in _oc_source_names(path, receipts_base.name, item)]))
-        else:
-            if verified[0][1] == verified[1][1] or _reserved_oc_names(verified[0][4], verified[1][4]):
-                continue
-            if not (_consistent_optional_fields([v[2] for v in verified])
-                    and _consistent_optional_fields([v[3] for v in verified])):
-                continue
-            # This is a generic match, not an O/C assertion. Prefer the source
-            # with verified complementary reporting evidence, then stable SHA.
-            preferred = min(verified, key=lambda v: (not bool(v[2].tax_report_number), v[1]))
-            a, b = keys
-            pairs[a] = (b, preferred[1])
-            pairs[b] = (a, preferred[1])
+            paths = document_paths(base.parent, base.name, state, [doc])
+            if not paths or _identity(extracted) != core:
+                return None
+            proof = _oc_pdf_evidence(paths[0], base.name, core[2].year, doc)
+            if not proof or proof[0] != core or any(
+                    getattr(extracted, field) != getattr(proof[1], field)
+                    for field in ('tax_report_number', 'donor_id')):
+                return None
+            names.append([name for path in paths for name in _oc_source_names(path, base.name, item)])
+            sources.append((Path(doc), proof[1]))
+        if len(sources) == 1 and any(
+                getattr(published, field) != getattr(sources[0][1], field)
+                for field in ('tax_report_number', 'donor_id')):
+            return None
+        if any(getattr(published, field) and not any(
+                getattr(meta, field) == getattr(published, field) for _, meta in sources)
+                for field in ('tax_report_number', 'donor_id')):
+            return None
+        records.extend(sources)
+    if len(set(path for path, _ in records)) != len(records) or any(
+            _reserved_oc_names(left, right) for i, left in enumerate(names) for right in names[:i]):
+        return None
+    groups = consolidate_receipts(records)
+    if len(groups) != 1 or groups[0].suspected_group:
+        return None
+    return str(min(records, key=lambda pair: (not pair[1].tax_report_number, pair[0]))[0])
+
+
+def _verified_identity_pairs(rows, entries, state, receipts_base, *, rank=None):
+    """Use FULL's complete component check, including incomplete bridge rows."""
+    records = [(Path(key), metadata(*pair)) for key, pair in rows.items()]
+    pairs = {}
+    for group in consolidate_receipts(records):
+        if len(group.sources) < 2:
+            continue
+        keys = [str(path) for path in group.sources]
+        if rank:
+            keys.sort(key=rank.get)
+        preferred = _verified_reissue(keys, rows, entries, state, receipts_base)
+        if preferred:
+            for key in keys[1:]:
+                pairs[key] = (keys[0], preferred)
+            pairs[keys[0]] = (keys[1], preferred)
     return pairs
 
 
@@ -944,11 +962,15 @@ def filter_verified_pdf_rows(wb, entries, rows, state, receipts_base, *, year=No
     rank={key:(key not in preserve_ids,order[ws.title],row) for key,(ws,row) in rows.items()}
     pairs = _original_copy_pairs(rows, entries, state, receipts_base)
     # Explicit O/C evidence takes precedence over a generic logical match.
-    for key, value in _verified_identity_pairs(rows, entries, state, receipts_base).items():
-        partner = value[0]
-        if key not in pairs and partner not in pairs:
-            pairs[key] = value
-            pairs[partner] = (key, value[1])
+    generic = _verified_identity_pairs(rows, entries, state, receipts_base, rank=rank)
+    reserved = set(pairs)
+    for proof in state.get('reviewed_oc_pairs', {}).values():
+        reserved.update((proof['original'], proof['copy']))
+    blocked = {sha for key, (_, sha) in generic.items() if key in reserved}
+    for key, (partner, sha) in generic.items():
+        if sha in blocked:
+            continue
+        pairs[key] = (partner, sha)
     reviewed = {}
     for proof in state.get('reviewed_oc_pairs', {}).values():
         if year is not None and proof['date'][:4] != str(year):
@@ -1024,6 +1046,8 @@ def filter_verified_pdf_rows(wb, entries, rows, state, receipts_base, *, year=No
             primary=min(previous|{key},key=rank.get)
             for duplicate in sorted((previous|{key})-{primary},key=rank.get):
                 if duplicate not in rows:continue
+                if primary in preserve_ids and duplicate in preserve_ids and key not in reviewed:
+                    raise SyncError('reconciliation_required', 'Preview and approve published duplicates before sync')
                 target=entries[primary];old=entries[duplicate];sheet,row=rows[duplicate]
                 shared = set(target['documents']) & set(old['documents'])
                 target['documents']=sorted(set(target['documents'])|set(old['documents']))
@@ -1457,7 +1481,7 @@ def bootstrap(wb, path, receipts_base, account, state, *, reconcile_sources=Fals
             if not entry['documents']:
                 legacy['legacy:' + key] = metadata(ws, row)
     if sha2026:
-        filter_verified_pdf_rows(wb,entries,rows,state,receipts_base)
+        filter_verified_pdf_rows(wb, entries, rows, state, receipts_base, preserve_ids=indexed if scoped else ())
         legacy={key:meta for key,meta in legacy.items() if key.removeprefix('legacy:') in rows}
     if reconcile_sources:
         wb._annual_archive_owners={(alias['sheet'],alias['row']):key for key,item in entries.items() for alias in item.get('historical_aliases',[])}
