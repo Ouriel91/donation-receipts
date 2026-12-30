@@ -793,10 +793,48 @@ def _original_copy_pairs(rows, entries, state, receipts_base):
             if len(values) == len(pairs[values[0][0]]) == 1}
 
 
-def _verified_reissue(keys, rows, entries, state, base):
+def _reissue_name_check(names, records):
+    """Classify the old final veto without disclosing document identifiers."""
+    if len({path for path, _ in records}) != len(records):
+        return 'REPEATED_SHA'
+    reserved = any(_reserved_oc_names(left, right)
+                   for i, left in enumerate(names) for right in names[:i])
+    roles = set()
+    hints = set()
+    for group, (doc, _) in zip(names, records):
+        for name in group:
+            if name.suffix.lower() != '.pdf':
+                continue
+            role = _oc_role(name)
+            if role:
+                roles.add(role)
+            elif not re.fullmatch(re.escape(str(doc)) + r'(?:__[0-9]+)?', name.stem, re.I):
+                # Prefixes and collision suffixes cannot establish strict roles.
+                match = re.search(r'[0-9]([oc])(?:__[0-9]+)?$', name.stem, re.I)
+                if match:
+                    return 'DISPUTED_OC'
+                hints.update(token[0].upper() for token in re.split(r'[ _-]+', name.stem.lower())
+                             if token in ('original', 'copy', 'o', 'c'))
+    if hints and (roles or len(hints) > 1):
+        return 'DISPUTED_OC'
+    if not reserved:
+        return 'PLAIN'
+    # A single unopposed role (possibly repeated) is not a pair claim.
+    # Require complementary reporting evidence even for this narrow exception.
+    if len(roles) == 1 and {bool(meta.tax_report_number) for _, meta in records} == {True, False}:
+        return 'RESERVED_SINGLE_ROLE'
+    return 'RESERVED_OC'
+
+
+def _verified_reissue(keys, rows, entries, state, base, *, diagnostics=None):
     """Require matching workbook, catalog and freshly extracted PDF identities."""
     from src.receipt_deduplication import _identity
     from src.report_layout import _report_field_columns
+
+    def reject(reason):
+        if diagnostics is not None:
+            diagnostics.append(reason)
+        return None
 
     records = []
     names = []
@@ -809,19 +847,19 @@ def _verified_reissue(keys, rows, entries, state, base):
         if (not entry.get('owned_source_fields') or not entry['documents']
                 or entry.get('historical_review') or entry.get('historical_manual_conflicts')
                 or entry.get('identifier_approvals') or entry.get('reviewed_oc_pair')):
-            return None
+            return reject('PROTECTED_ROW')
         for field in fields:
             if field not in columns:
-                return None
+                return reject('MISSING_COLUMN')
             cell = ws.cell(row, columns[field])
             if cell.comment or cell.data_type in ('f', 'b', 'e'):
-                return None
+                return reject('PROTECTED_CELL')
             if field == 'tax_report_number' and not cell.value and entry.get('managed', {}).get(COLUMN_HEADERS_HE[field]):
-                return None
+                return reject('CLEARED_REPORT')
         published = metadata(ws, row)
         core = _identity(published)
         if None in core:
-            return None
+            return reject('INCOMPLETE_IDENTITY')
         sources = []
         for doc in entry['documents']:
             item = state['documents'].get(doc, {})
@@ -829,33 +867,35 @@ def _verified_reissue(keys, rows, entries, state, base):
                     {'distinct', 'existing', 'not-donation'} or item.get('verified_identifier_updates')
                     or item.get('donation_amount_override') is not None
                     or item.get('donation_date_override') is not None):
-                return None
+                return reject('PROTECTED_SOURCE')
             extracted = effective_metadata(item)
             paths = document_paths(base.parent, base.name, state, [doc])
             if not paths or _identity(extracted) != core:
-                return None
+                return reject('CATALOG_MISMATCH')
             proof = _oc_pdf_evidence(paths[0], base.name, core[2].year, doc)
             if not proof or proof[0] != core or any(
                     getattr(extracted, field) != getattr(proof[1], field)
                     for field in ('tax_report_number', 'donor_id')):
-                return None
+                return reject('PDF_MISMATCH')
             names.append([name for path in paths for name in _oc_source_names(path, base.name, item)])
             sources.append((Path(doc), proof[1]))
         if len(sources) == 1 and any(
                 getattr(published, field) != getattr(sources[0][1], field)
                 for field in ('tax_report_number', 'donor_id')):
-            return None
+            return reject('PUBLISHED_MISMATCH')
         if any(getattr(published, field) and not any(
                 getattr(meta, field) == getattr(published, field) for _, meta in sources)
                 for field in ('tax_report_number', 'donor_id')):
-            return None
+            return reject('PUBLISHED_MISMATCH')
         records.extend(sources)
-    if len(set(path for path, _ in records)) != len(records) or any(
-            _reserved_oc_names(left, right) for i, left in enumerate(names) for right in names[:i]):
-        return None
+    reason = _reissue_name_check(names, records)
+    if reason not in ('PLAIN', 'RESERVED_SINGLE_ROLE'):
+        return reject(reason)
     groups = consolidate_receipts(records)
     if len(groups) != 1 or groups[0].suspected_group:
-        return None
+        return reject('PDF_CONFLICT')
+    if diagnostics is not None:
+        diagnostics.append(reason)
     return str(min(records, key=lambda pair: (not pair[1].tax_report_number, pair[0]))[0])
 
 

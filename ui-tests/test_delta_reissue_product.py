@@ -7,6 +7,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'ui'))
 
 from contextlib import closing
 from tests import test_sync
+from test_review_phase3 import scope
 from tests.test_sync import env, document, mail, total
 from tests.test_delta_sync import NOW
 from src.user_scope import UserScope
@@ -40,6 +41,8 @@ def test_product_reissue(env, monkeypatch, repair):
         repeat = raw in originals
         originals.add(raw)
         mail(provider, raw, msg=ident)
+        if ident == 'first':
+            provider.fetch_emails.return_value[0]['attachments'][0]['filename'] = '12345O.pdf'
         args = dict(provider=provider, accounts_dir=user.accounts, receipts_dir=user.receipts,
                   reports_dir=user.reports, manifest_path=user.manifest, account='primary',
                   root=user.runtime, public_registry=user.registry, user=user.user,
@@ -65,8 +68,24 @@ def test_product_reissue(env, monkeypatch, repair):
             with pytest.raises(ValueError, match='close Excel'):
                 reconcile(user, 'primary', 2026)
             lock.unlink()
-            preview = reconcile(user, 'primary', 2026)
+            from src.delta_reconcile import audit
+            run_combined(user, 2026)
+            assert web_ui.snapshot(2026)['warning']
+            saved = {p: p.read_bytes() for p in base.rglob('*') if p.is_file()}
+            counts = audit(user, web_ui.snapshot)['years'][2026]
+            assert counts['verified'] == counts['RESERVED_SINGLE_ROLE'] == 1
+            assert counts['ACCOUNT_ROWS'] == counts['UI_ROWS'] == 2
+            assert {p: p.read_bytes() for p in base.rglob('*') if p.is_file()} == saved
+            request = dict(account='primary', year=2026)
+            with monkeypatch.context() as patch:
+                def conflict(*args, **kwargs):
+                    raise SyncError('historical_source_conflict', 'synthetic')
+                patch.setattr('src.delta_reconcile.reconcile', conflict)
+                with pytest.raises(web_ui.Notice, match='מקורות'):
+                    web_ui.dispatch('duplicate-preview', request)
+            preview = web_ui.dispatch('duplicate-preview', request)
             assert preview['removed'] == 1
+            assert float(preview['amounts'][0]) == 100
             with pytest.raises(ValueError, match='Preview changed'):
                 reconcile(user, 'primary', 2026, 'stale')
             assert path.read_bytes() == before
@@ -74,8 +93,8 @@ def test_product_reissue(env, monkeypatch, repair):
                 def fail_write(*args):
                     raise OSError('injected catalog failure')
                 monkeypatch.setattr('src.delta_reconcile.atomic_json', fail_write)
-                with pytest.raises(OSError, match='injected'):
-                    reconcile(user, 'primary', 2026, preview['approval'])
+                with pytest.raises(web_ui.Notice, match='לשחזר'):
+                    web_ui.dispatch('duplicate-approve', dict(request, approval=preview['approval']))
                 marker = json.loads((user.runtime / 'delta-repair-pending.json').read_bytes())
                 backup = user.runtime / 'report-backups' / 'delta' / marker['snapshot']
                 assert (backup / path.relative_to(base)).read_bytes() == before
@@ -90,7 +109,12 @@ def test_product_reissue(env, monkeypatch, repair):
                 with pytest.raises(ValueError, match='Restore'):
                     run_delta(**args)
                 return
-            reconcile(user, 'primary', 2026, preview['approval'])
+            web_ui.dispatch('duplicate-approve', dict(request, approval=preview['approval']))
+            with pytest.raises(web_ui.Notice):
+                web_ui.dispatch('duplicate-approve', dict(request, approval=preview['approval']))
+            counts = audit(user, web_ui.snapshot)['years'][2026]
+            assert counts['consolidated'] == counts['UI_ROWS'] == 1
+            assert counts['verified'] == counts['SOURCE_MISMATCH'] == counts['UI_MISMATCH'] == 0
             assert any(p.read_bytes() == before for p in user.runtime.rglob('.backup-*.xlsx'))
             assert reconcile(user, 'primary', 2026) == {'removed': 0}
         else:
@@ -141,3 +165,86 @@ def test_reissue_requires_unambiguous_evidence(tmp_path, monkeypatch, case):
         for index in (2, 3):
             sheet.cell(index, 6).value = str(index)
     assert sw._verified_identity_pairs(rows, entries, state, base) == {}
+
+
+@pytest.mark.parametrize('left,right,allowed', [
+    ('Copy of receipt', 'plain', True), ('scan_c', 'plain', True),
+    ('123O', 'plain', True), ('plain', '123C', True),
+    ('123O', '123O', True), ('x ORIGINAL', 'plain', True),
+    ('plain', 'x_COPY', True), ('123O', '123C', False),
+    ('x ORIGINAL', 'x COPY', False), ('0123O', '123C', False),
+    ('pre123O', '123C', False), ('123O__2', '123C__3', False),
+    ('x ORIGINAL', 'x COPY__2', False),
+    ('ORIGINAL-x', 'COPY-x', False), ('123C__2', 'plain', False),
+    ('123C', '123C', True), ('123O', '0123O', False),
+])
+def test_role_reissue(tmp_path, monkeypatch, left, right, allowed):
+    from tests.test_release_identity_candidate import fixtures
+    from src import sync_workbook as sw
+    rows, entries, state, base = fixtures(tmp_path, monkeypatch)
+    for item, name in zip(state['documents'].values(), (left, right)):
+        item['attachment_origins'] = [name + '.pdf']
+    result = sw._verified_reissue(list(rows), rows, entries, state, base)
+    assert result == (entries['p3']['documents'][0] if allowed else None)
+
+
+def test_final_veto_diagnostics(tmp_path, monkeypatch):
+    from tests.test_release_identity_candidate import fixtures
+    from src import sync_workbook as sw
+    rows, entries, state, base = fixtures(tmp_path, monkeypatch)
+    doc = entries['p2']['documents'][0]
+    entries['p3']['documents'] = [doc]
+    rows['p3'][0].cell(3, 5).value = None
+    reasons = []
+    assert not sw._verified_reissue(list(rows), rows, entries, state, base, diagnostics=reasons)
+    assert reasons == ['REPEATED_SHA']
+
+
+def test_audit_across_sources_and_years(scope, monkeypatch, capsys):
+    from test_review_phase3 import seed
+    from src.delta_reconcile import audit
+    import web_ui
+    scope.configure('second', 'second@example.invalid')
+    for account, year in [('box', 2023), ('manual', 2023), ('second', 2024)]:
+        request, _, _ = seed(scope, account, day='', amount='400')
+        request['date'] = f'{year}-02-17'
+        web_ui.dispatch('review-fields', request)
+    report = audit(scope, web_ui.snapshot)
+    assert report['accounts'] == 2
+    years = report['years']
+    assert set(years) == {2023, 2024}
+    assert years[2023]['MANUAL'] == years[2023]['ACCOUNT_ROWS'] == 1
+    assert years[2023]['CROSS_CONSOLIDATED'] == 1
+    for counts in years.values():
+        assert counts['UI_ROWS'] == counts['COMBINED_ROWS'] == 1
+        assert counts['UI_MISMATCH'] == counts['SOURCE_MISMATCH'] == 0
+    from src.delta_reconcile import audit_command
+    from src import installation
+    monkeypatch.setattr(installation, 'CONFIG', scope.project / 'location.json')
+    monkeypatch.setattr(installation, 'SETTINGS', scope.project)
+    monkeypatch.setattr(installation, 'legacy', lambda: scope.project)
+    before = {p: p.read_bytes() for p in scope.project.rglob('*') if p.is_file()}
+    capsys.readouterr()
+    assert audit_command() == 0
+    assert json.loads(capsys.readouterr().out) == json.loads(json.dumps(report))
+    assert {p: p.read_bytes() for p in scope.project.rglob('*') if p.is_file()} == before
+
+    catalog = scope.runtime / 'sync-box.json'
+    state = json.loads(catalog.read_bytes())
+    next(iter(state['documents'].values()))['review_decision'] = {'action': 'distinct'}
+    catalog.write_text(json.dumps(state))
+    run_combined(scope, 2023)
+    view = web_ui.snapshot(2023)
+    assert len(view['rows']) == 2 and not view['warning']
+    assert view['approved'] is not None
+    counts = audit(scope, web_ui.snapshot)['years'][2023]
+    assert counts['CROSS_DISTINCT'] == 1 and not counts.get('CROSS_REVIEW')
+    assert not any(item[1] == 'possible_duplicate' for item in view['review'])
+
+
+@pytest.mark.parametrize('tax', ['', '23456'])
+def test_lone_role_requires_complementary_reporting(tax):
+    from src.sync_workbook import _reissue_name_check
+    from src.receipt_metadata_extractor import ReceiptMetadata
+    records = [(Path(key), ReceiptMetadata(tax_report_number=tax)) for key in ('one', 'two')]
+    assert _reissue_name_check([[Path('123O.pdf')], [Path('plain.pdf')]], records) == 'RESERVED_OC'

@@ -598,7 +598,7 @@ function accounts(){
 }
 function review(){
  const manual=tab==='review', reasons={review_publication_pending:'טיפול ממתין לפרסום',candidate_duplicate_review:'חשד לכפילות',historical_duplicate_candidate:'חשד לכפילות עם קבלה קודמת',deferred_tax_year:'שנת מס אחרת',invalid_donation_amount:'סכום לא תקין',invalid_donation_date:'תאריך לא תקין',document_source_unavailable:'קובץ מקור חסר',review_required:'נדרשת בדיקה',source_report_missing:'דוח מקור חסר',unsupported_document:'מסמך לא מזוהה',organization_review:'נדרש זיהוי עמותה',ambiguous_receipt_identity:'מספר קבלה לא חד־משמעי',missing_or_ambiguous_date_or_amount:'תאריך או סכום חסר',ambiguous_donation_amount:'סכום לא חד־משמעי',duplicate_manual_receipt:'חשד לכפילות',unverified_source_or_date:'מקור או תאריך שלא אומתו'}
- return reviewBody({...reasons,ambiguous_cross_source_match:'נמצאה התאמה לא ודאית בין מקורות',unverified_donation_date:'תאריך התרומה לא אומת במסמך',manual_amount_review:'בדקו את הסכום מול הקבלה'})
+ return reviewBody({...reasons,possible_duplicate:'חשד לכפילות — בדקו את הדוחות והמקורות במסך הדוחות',ambiguous_cross_source_match:'נמצאה התאמה לא ודאית בין מקורות',unverified_donation_date:'תאריך התרומה לא אומת במסמך',manual_amount_review:'בדקו את הסכום מול הקבלה'})
 }
 function historyPanel(){
  return card('<div class="line"><h2>היסטוריית הגשות</h2><span class="tag">כל שנות המס</span></div>'+
@@ -619,8 +619,22 @@ async function showHistory(){
  }catch{panel.textContent='לא ניתן להציג את ההיסטוריה כרגע. נסו לרענן את הדף.'}
 }
 
+async function previewDuplicates(account){
+ const year=+$('year').value
+ lock(true)
+ try{
+  const plan=await api('duplicate-preview',{account,year})
+  if(!plan.removed)return message('לא נמצאו תיקונים אוטומטיים בטוחים. עדיין ייתכנו כפילויות לבדיקה.')
+  const moves=plan.archive_to_survivor.map(([from,to],i)=>from.join(' ')+' ← '+to.join(' ')+' • '+plan.amounts[i]+' ₪').join('\n')
+  if(!confirm([accountLabel(account),year,'מספר שורות שיועברו לארכיון: '+plan.removed,moves,
+   'קובצי המקור יישמרו והדוח המאוחד יעודכן. לאשר את התיקון?'].join('\n')))return
+  const result=await api('duplicate-approve',{account,year,approval:plan.approval})
+  await refresh()
+  message('שורות שהועברו לארכיון: '+result.removed+' • גיבוי: '+result.snapshot)
+ }finally{lock(false)}
+}
 function reports(){
- return card(Object.entries(state.locations).map(([k,v])=>'<div class="line"><bdi>'+esc(v)+'</bdi>'+btn('open'+k,k==='receipts'?'פתיחת תיקיית הקבלות':k==='reports'?'פתיחת תיקיית הדוחות':'פתיחת תיקיית ההגשות','report')+'</div>').join(''))+card('<h2>דוחות לשנת '+$('year').value+'</h2><small>הקבצים כוללים מידע אישי. שמרו אותם בתיקייה פרטית. קישורים מקומיים עשויים לדרוש את מיקום הדוח המקורי.</small>'+ (state.files.map(a=>'<div class="line"><b>'+(a==='combined'?'דוח מאוחד • '+esc(state.workspace.name):display(a))+'</b><small>נשמר ב־<bdi>'+esc(state.fileDates[a])+'</bdi><span class="oldFile" hidden> • עותק שמור לפני סיום העדכון</span></small>'+btn('file-'+a,'הורדת Excel','down')+'</div>').join('')||'טרם הופקו דוחות לשנה זו')+btn('combine','עדכון דוח מאוחד','report',true))+historyPanel()
+ return card(Object.entries(state.locations).map(([k,v])=>'<div class="line"><bdi>'+esc(v)+'</bdi>'+btn('open'+k,k==='receipts'?'פתיחת תיקיית הקבלות':k==='reports'?'פתיחת תיקיית הדוחות':'פתיחת תיקיית ההגשות','report')+'</div>').join(''))+card('<h2>דוחות לשנת '+$('year').value+'</h2><small>הקבצים כוללים מידע אישי. שמרו אותם בתיקייה פרטית. קישורים מקומיים עשויים לדרוש את מיקום הדוח המקורי.</small>'+ (state.files.map(a=>'<div class="line"><b>'+(a==='combined'?'דוח מאוחד • '+esc(state.workspace.name):display(a))+'</b><small>נשמר ב־<bdi>'+esc(state.fileDates[a])+'</bdi><span class="oldFile" hidden> • עותק שמור לפני סיום העדכון</span></small>'+(state.accounts.includes(a)?btn('duplicates-'+a,'בדיקת כפילויות','report'):'')+btn('file-'+a,'הורדת Excel','down')+'</div>').join('')||'טרם הופקו דוחות לשנה זו')+btn('combine','עדכון דוח מאוחד','report',true))+historyPanel()
 }
 function render(){
  const info=state.installation
@@ -672,6 +686,7 @@ function render(){
  bindTools()
  if(page==='automation')schedulePanel()
  click('start',()=>go(state.accounts.length?'scan':'accounts'));click('manual',()=>go('upload'));click('inspect',()=>go('review'));click('reports',()=>go('report'))
+ state.accounts.forEach(a=>click('duplicates-'+a,()=>previewDuplicates(a)))
  click('combine',()=>begin('combined'));click('registry',()=>begin('registry'))
  click('registryImport',()=>{
   const file=$('registryFile').files[0]

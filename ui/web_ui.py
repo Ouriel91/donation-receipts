@@ -684,6 +684,12 @@ def snapshot(year, review_paths=None):
                     disputed.add((account,key))
                     link = cells[8].hyperlink
                     pending(account,reason,pdf or '',link.target if link else None)
+            from src.receipt_deduplication import _identity, _possibly_same
+            from src.sync_workbook import metadata as row_metadata
+            distinct = {(account, sha) for account in [*people, 'manual']
+                        for sha, item in _catalog(scope, account)['documents'].items()
+                        if item.get('review_decision', {}).get('action') == 'distinct'}
+            identities = []
             for month, folder in MONTH_NAMES.items():
                 ws = wb[_MONTH_SHEET_NAMES[folder]]
                 cols = headers(ws)
@@ -700,6 +706,16 @@ def snapshot(year, review_paths=None):
                     if uid in seen or not sources[uid]:
                         raise Notice('מזהה תרומה חסר או כפול. בדקו את הדוח המאוחד')
                     seen.add(uid)
+                    if not any((account, sha) in distinct for account, _, hashes in sources[uid]
+                               for sha in hashes.split(',')):
+                        core = _identity(row_metadata(ws, n))
+                        previous = next((ref for other, ref in identities if _possibly_same(core, other)), None)
+                        ref = f'{ws.title} {n}'
+                        if previous:
+                            pending(sources[uid][0][0], 'possible_duplicate', f'{previous} / {ref}')
+                        if None not in core and any(core == other for other, _ in identities):
+                            warning = warning or 'חשד לכפילות בדוח. בדקו את המקורות לפני הסתמכות על הסכומים.'
+                        identities.append((core, ref))
                     money = value(fields['amount'])
                     day = field('receipt_date')
                     try:
@@ -1452,6 +1468,34 @@ def dispatch(action, data):
             except Exception:
                 raise Notice('לא ניתן ליצור תיקייה פרטית בנתיב הזה. בדקו הרשאות ובחרו שם חדש')
             return {}
+        if action in ('duplicate-preview', 'duplicate-approve'):
+            from src.delta_reconcile import reconcile
+            account = data.get('account')
+            if account not in accounts():
+                raise Notice('בחרו חשבון פעיל')
+            approval = None
+            if action == 'duplicate-approve':
+                approval = data.get('approval')
+                if not isinstance(approval, str) or not re.fullmatch('[0-9a-f]{64}', approval):
+                    raise Notice('נדרשת תצוגה מקדימה חדשה')
+            try:
+                return reconcile(scope, account, year_of(data), approval)
+            except Exception as exc:
+                if (scope.runtime / 'delta-repair-pending.json').exists():
+                    raise Notice('התיקון נקטע. יש לשחזר את הגיבוי המלא לפני המשך העבודה.') from None
+                if isinstance(exc, ValueError):
+                    messages = {
+                        'Preview changed': 'הנתונים השתנו. בדקו שוב את התצוגה המקדימה.',
+                        'Complete pending review and close Excel first': 'סגרו את Excel והשלימו בדיקות ממתינות.',
+                        'Account workbook missing': 'דוח החשבון חסר.',
+                        'Resolve pending decisions first': 'השלימו החלטות ממתינות במרכז הבדיקה.',
+                        'Donation year mismatch': 'שנת התרומה אינה תואמת לדוח.',
+                    }
+                    raise Notice(messages.get(str(exc), 'לא ניתן לאמת את השורות. בדקו את המקורות והחלטות הבדיקה.')) from None
+                raise
+            finally:
+                if approval:
+                    invalidate_views()
         if action == 'finding':
             from src.reporting import record
             with operational_lock(scope.runtime):
