@@ -45,3 +45,22 @@ All eight fingerprints matched their exact committed blobs. In an in-memory chec
 - The exact deployed and candidate Git blobs, 14-entry source inventory and 12-file copy manifest were checked, and all eight PowerShell blocks parsed. The disposable synthetic Linux PowerShell upgrade and fresh-session restore passed with a local file-copy substitute for Windows `robocopy`.
 - Local index/history checks, the pre-commit guard and an offline invocation of the pre-push hook are checked on the finalized documentation history. The hook input is synthetic protocol text referencing the actual local commit and the previously published parent; no Git network action is involved.
 - Native Windows acceptance, independent review, hosted GitHub Actions and publication remain pending. The prior direct Git transport and authentication blockers and the security rejection have not been retried.
+
+## Final three-defect local follow-up
+
+Inspected the exact subsequent runtime diff from `7f06f48441d764906e66351962c03eaf250dab02` to `e893e8fd390f910dd3f3c81f2abee072546b58f7`.
+
+| Changed filename | Scope and audit finding |
+|---|---|
+| `ui/src/delta_reconcile.py` | Source-bound manual fields supersede unreliable extracted values during focused review. Independent conflicts remain protected; evidence remains local product data at runtime. |
+| `ui/src/receipt_metadata_extractor.py` | Generic annual-total and current monetary label parsing. |
+| `ui/src/sync_workbook.py` | Independent source-date candidate check for protected date conflicts. |
+| `ui-tests/test_final_receipt_stabilization.py` | Generated receipts and fictional fixtures covering parser drift, missing proof, conflicts, annual totals and FULL/Delta. |
+| `ui-tests/test_windows_rollback.ps1` | Disposable synthetic native PowerShell 5.1 rollback acceptance, using Git blobs and generated directories. |
+| `src/private_git_guard.py` | Four exact reviewed source-content pins for the revised Python test and three changed application files. |
+| `docs/FINAL_RECEIPT_STABILIZATION.md` | Final local runtime pin, exact executable hashes, complete preflight and restoration procedure, and native acceptance commands. |
+| `docs/FINAL_RECEIPT_PUBLICATION_AUDIT.md` | Updated sanitized file-level review. |
+
+Inspection confirmed that the four new pins bind the exact committed blobs, and that modified or relocated blobs remain rejected. The remaining guard bytes, including all previous pins and scanner policy, are identical. The native rollback test does not require an additional pin. No private data, real donor information, credentials or nonpublic security configuration was found in the changed content. Publication remains stopped.
+
+The local follow-up verified the 14-entry deployed/candidate inventory, both exact 12-path runtime manifests, and all seven PowerShell blocks. The synthetic fresh-session rollback simulation rejected eight invalid recovery inputs without mutation, then restored the matched baseline. The final monetary matrix (26), correction/protection targeted runs (16 and 16), history/protection run (14), relevant broader suite (337, one browser case deselected), and privacy/guard suite (81) all passed; the targeted suites overlap. Native PowerShell 5.1, Windows browser acceptance and hosted CI remain pending. No publication or infrastructure changes were performed.
