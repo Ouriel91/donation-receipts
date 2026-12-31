@@ -173,13 +173,19 @@ async function numberDialog(row){
   }
   const changes=Object.entries(proposal.changed).map(([key,value])=>editLabels[key]+': '+(proposal.current[key]||'חסר')+' ← '+value)
   if(proposal.targetYear!==request.year)changes.push('התרומה תועבר לשנת '+proposal.targetYear+'. שני דוחות השנים והסכומים יעודכנו.')
-  if(proposal.possibleDuplicates.length)changes.push('נמצא חשד לכפילות ללא ראיה מספקת לאיחוד. השורות יישארו לבדיקה.')
+  if(proposal.possibleDuplicates.length)changes.push('נמצא חשד לכפילות. לאחר שמירת התיקון ניתן להשוות את המסמכים ולאשר החלטה בנפרד.')
   if(!confirm(changes.join('\n')+'\nלאשר ולשמור?'))return
   lock(true)
   try{
    const result=await api('receipt-edit-save',{...payload,approval:proposal.approval})
-   dialog.close();await refresh();message('התיקון נשמר • גיבוי: '+result.snapshot)
-  }catch(err){$('editError').textContent=err.message}
+   dialog.close()
+   if(result.possibleDuplicates?.length)$('year').value=String(result.targetYear)
+   await refresh();message('התיקון נשמר • גיבוי: '+result.snapshot)
+   if(result.possibleDuplicates?.length&&result.targetYear===+$('year').value){
+    const corrected=state.rows.find(row=>row.sources.some(([account,pub])=>account===result.account&&pub===result.focus))
+    await previewDuplicates(result.account,result.focus,true,corrected?.duplicatePair)
+   }
+  }catch(err){if(dialog.open&&$('editError'))$('editError').textContent=err.message;else message(err.message,true)}
   finally{lock(false)}
  })
 }
@@ -732,7 +738,7 @@ function comparePair(account,pair){
  dialog.dataset.comparison=''
  dialog.innerHTML='<div class="stack"><h2>בדיקת כפילות</h2>'+
   '<p>תאריך וסכום זהים אינם הוכחה לכפילות. השוו את שני המסמכים. אם אין ודאות השאירו לבדיקה.</p>'+
-  pair.rows.map((row,i)=>'<button type="button" data-source="'+i+'">PDF • '+esc(row.join(' • '))+((pair.verified||pair.number)&&!i?' • התרומה שתישאר באיחוד':'')+'</button>').join('')+
+  pair.rows.map((row,i)=>'<button type="button" data-source="'+i+'">PDF • '+esc(row.join(' • '))+((pair.verified||pair.number||pair.survivor)&&!i?' • התרומה שתישאר באיחוד':'')+'</button>').join('')+
   '<form method="dialog"><button value="">להשאיר לבדיקה</button> '+
   (pair.verified ? '<button disabled value="archive">המשך לאישור ארכיון</button>' :
    pair.number ? '<button disabled value="fill-archive">'+(needsFill?'השלמת מספר ואיחוד':'אותה תרומה — איחוד')+' • '+esc(pair.number)+'</button> '+

@@ -14,7 +14,7 @@ from openpyxl.utils import quote_sheetname
 from src.account_config import load_account_config
 from src.annual_excel_summary import write_summary
 from src.attachment_saver import MONTH_NAMES
-from src.delta_reconcile import _snapshot, check_report_access
+from src.delta_reconcile import _confirmed_distinct, _snapshot, check_report_access
 from src.delta_sync import _publication_catalog, all_rows, managed_rows, read_state
 from src.manual_exclusion import apply_workbook_exclusions, excluded_publications
 from src.organization_cache import OrganizationCache
@@ -211,7 +211,7 @@ def _revalidate(scope, wb, key, entry, ws, row, state, config, changed):
 
 def edit_receipt(scope, account, year, publication, hashes, revision, action, *, token=None, fields=None, approval=None, verified_fields=None):
     """Preview, validate a proposed edit, or publish under the existing recovery lock."""
-    from src.combined_report import run_combined
+    from src.combined_report import _read, preflight_combined_move, run_combined
     from src.product import _accounts
     from src.review_publication import pending
     path = annual_report(scope.reports, account, year)
@@ -260,7 +260,7 @@ def edit_receipt(scope, account, year, publication, hashes, revision, action, *,
                     or not item.get('metadata') or item.get('publication_pending')
                     or item.get('review_decision', {}).get('action') in ('existing', 'not-donation')
                     or account == 'manual' and not queued
-                    or queued and (queued.get('stage') != ('extracted' if account == 'manual' else 'published')
+                    or queued and (queued.get('publication_pending') or queued.get('stage') not in ({'extracted'} if account == 'manual' else {'published', 'published_recheck'})
                                    or queued.get('logical_id') not in (None, publication))):
                 raise ValueError('ownership_mismatch')
             saved = effective_metadata(item)
@@ -340,6 +340,7 @@ def edit_receipt(scope, account, year, publication, hashes, revision, action, *,
         target_before = before
         if target_year != year:
             check_report_access(scope, target_year, target_path, allow_missing=True)
+            preflight_combined_move(scope, account, publication, year, target_year)
             if target_path.exists():
                 target_before = target_path.read_bytes()
                 target_wb = load(target_path)
@@ -356,21 +357,34 @@ def edit_receipt(scope, account, year, publication, hashes, revision, action, *,
             stack.callback(target_wb.close)
         potential = []
         for other_account in [*_accounts(scope), 'manual']:
-            other_path = annual_report(scope.reports, other_account, target_year)
-            if not other_path.exists():
+            if other_account != account:
+                # Use the same accepted source records, exclusions and distinct
+                # decisions as COMBINED and historical correction checks.
+                accepted, _ = _read(scope, other_account, target_year)
+                if any(_possibly_same(_identity(trial), _identity(other.meta))
+                       for other in accepted if not other.distinct):
+                    raise ValueError('Cross-account review')
+                # An unverifiable source must not make a matching indexed row
+                # disappear from the correction preflight.
+                other_path = annual_report(scope.reports, other_account, target_year)
+                if other_path.exists():
+                    other_state = _publication_catalog(scope.runtime, other_account)[1]
+                    skipped = {other.publication for other in accepted}
+                    if other_account == 'manual':
+                        skipped.update(excluded_publications(other_state, target_year))
+                    other_book = load(other_path)
+                    stack.callback(other_book.close)
+                    _, other_rows = managed_rows(other_book)
+                    if any(_possibly_same(_identity(trial), _identity(metadata(*pair)))
+                           for other, pair in other_rows.items() if other not in skipped):
+                        raise ValueError('Cross-account review')
                 continue
-            if other_account == account:
-                other_rows = target_rows
-            else:
-                other_book = load(other_path)
-                stack.callback(other_book.close)
-                _, other_rows = managed_rows(other_book)
-            for other, pair in other_rows.items():
-                if other == publication and other_account == account:
+            excluded = excluded_publications(state, target_year) if account == 'manual' else set()
+            for other, pair in target_rows.items():
+                if (other == publication or other in excluded
+                        or _confirmed_distinct([publication, other], target_entries, state)):
                     continue
                 if _possibly_same(_identity(trial), _identity(metadata(*pair))):
-                    if other_account != account:
-                        raise ValueError('Cross-account review')
                     potential.append(other)
         plan = digest(json.dumps([proof, changed, sorted(verified_fields), target_year, potential, stamps], sort_keys=True).encode())
         if action == 'receipt-edit-propose':
@@ -461,4 +475,5 @@ def edit_receipt(scope, account, year, publication, hashes, revision, action, *,
         if result.get('combined_pending'):
             raise ValueError('Repair pending')
         marker.unlink()
-        return dict(snapshot=backup, targetYear=target_year, combined=result)
+        return dict(snapshot=backup, targetYear=target_year, combined=result,
+                    possibleDuplicates=potential, account=account, focus=publication)

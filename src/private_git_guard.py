@@ -390,6 +390,16 @@ REVIEWED_SYNTHETIC_SOURCES.setdefault('ui-tests/test_final_receipt_stabilization
 
 
 
+# Final receipt remediation: individually inspected synthetic tests and application schema literals.
+# Retain all prior pins for history scanning; each new pin binds one exact path and blob.
+REVIEWED_SYNTHETIC_SOURCES['ui-tests/test_final_receipt_stabilization.py'].add('338f3f7a47fcf92f2119083ed052c5d9b3765298168da8d9024fd33e83032e70')
+REVIEWED_SYNTHETIC_SOURCES['ui/src/combined_report.py'].add('cfd3b7c37534d933b37d0b67da3939a31b6793b6102554f0a09700af3bfbe034')
+REVIEWED_SYNTHETIC_SOURCES['ui/src/delta_reconcile.py'].add('77c707658d682b099b4eea53a2cb63e0173cb2287b56ec777462ca743e3a98aa')
+REVIEWED_SYNTHETIC_SOURCES['ui/src/historical_review.py'].add('0fcda0d0435be02991bc256fbdb46866e02f0e3a829561923868e2b4b92c2dbb')
+REVIEWED_SYNTHETIC_SOURCES['ui/src/published_edit.py'].add('48ec13e0abbbb4901899e66f06654f1f7de7f5a5425147fc06382ef07203a0ed')
+REVIEWED_SYNTHETIC_SOURCES['ui/src/receipt_metadata_extractor.py'].add('d6c2b427840c0eb3046ff3349198b4160e01b089286eac78f87eabcdd38bd6ac')
+REVIEWED_SYNTHETIC_SOURCES['ui/ui.js'].add('2101e4aa791220f943e202e07fe796dbeee4b5c36c59fffa48e17f31927a3319')
+
 def _marker(text):
     key = '["\\\']?(?:' + '|'.join(sorted(PRIVATE_KEYS)) + ')["\\\']?'
     pattern = '(?<![A-Za-z0-9_-])' + key + '\\s*(?::|=|>)' + '|<' + key + '(?=\\s|/|>)' + '|^[ \\t]*\\[\\[?\\s*' + key + '(?=\\s*[\\].])' + '|^[ \\t]*' + key + '\\s*\\.[\\w.-]+\\s*='

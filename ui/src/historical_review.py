@@ -103,7 +103,8 @@ def correction_error(exc):
 
 def _protected(entry, ws, n, item, queued, account, current=""):
     if (item.get('publication_pending') or account == 'manual' and not queued
-            or queued and queued.get('stage') != ('extracted' if account == 'manual' else 'published')):
+            or queued and queued.get('publication_pending')
+            or queued and queued.get('stage') not in ({'extracted'} if account == 'manual' else {'published', 'published_recheck'})):
         return 'Resolve pending decisions first'
     if any(entry.get(k) for k in ('historical_review', 'historical_manual_conflicts',
                                   'identifier_approvals', 'reviewed_oc_pair', 'historical_publication_ids')):

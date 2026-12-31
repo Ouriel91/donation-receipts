@@ -10,6 +10,7 @@ from src.private_git_guard import audit, check_blob
     'ui/InspectHeading.py', 'ui/src/historical_review.py',
     'ui/src/delta_reconcile.py', 'ui/src/sync_workbook.py', 'ui/ui.js',
     'ui/src/receipt_metadata_extractor.py', 'ui/web_ui.py', 'ui-tests/test_delta_reissue_product.py',
+    'ui/src/published_edit.py', 'ui/src/combined_report.py', 'ui-tests/test_final_receipt_stabilization.py',
 ])
 def test_source_review_is_path_and_content_bound(name):
     source = (Path(__file__).resolve().parents[1] / name).read_bytes()
