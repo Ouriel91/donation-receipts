@@ -262,6 +262,7 @@ REVIEWED_SYNTHETIC_SOURCES.setdefault('ui/web_ui.py', set()).add('3801c30da2ee77
 # occur in assignments, keyword arguments and delimiter-separated variables.
 # Versions newest first, including d3726f4, e787c61, 6cbdfe0 and 4934643.
 REVIEWED_SYNTHETIC_SOURCES.setdefault('ui-tests/test_delta_reissue_product.py', set()).update({
+    '443f814826ff727d099f557e4888dbda6cc18683d8005dd9a535d8c7c777824c',
     '3ff5e94f3dd3b1d84b7336df2640390d5b0e95247571f28bf25772c98a70e299',
     '957dde274c87abac14c6ec34ea29f1717eb18353ca6b1b2cb972d0702bc51f94',
     '837430f73b34f7a208a6f531c298798f22243080a4106e7cd7d78e3cddcbdc17',
@@ -269,6 +270,7 @@ REVIEWED_SYNTHETIC_SOURCES.setdefault('ui-tests/test_delta_reissue_product.py', 
     '9505d955338f3cf60aaabff92f5f553d0e3df15ce9d5ebc63c5e183fe8a23eff',
 })
 REVIEWED_SYNTHETIC_SOURCES.setdefault('ui/src/delta_reconcile.py', set()).update({
+    '7e09cfe6614f5bb1b69d77aa8998b058e1c878910733c419c50de3f55a2d782d',
     'e5b0a2a8770144e4335206ce03a2bc096b27ef5536eb66c88e17fd2b37acf93e',
     '9067f6a06b17569a5d5825a2b927969016b81f29b2174565bb6dad84f43b79f2',
     'dffe52ed92b08b230343037e522cf020f58662c1c4aeea8c56aa40b62d7a7a6e',
