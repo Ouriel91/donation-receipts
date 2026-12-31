@@ -1468,6 +1468,27 @@ def dispatch(action, data):
             except Exception:
                 raise Notice('לא ניתן ליצור תיקייה פרטית בנתיב הזה. בדקו הרשאות ובחרו שם חדש')
             return {}
+        if action in ('history-preview', 'history-fill'):
+            from src.historical_review import installation
+            from src.delta_reconcile import reconcile
+            if action == 'history-preview':
+                return installation(scope)
+            tokens = data.get('tokens')
+            if (data.get('account') not in [*accounts(), 'manual'] or not isinstance(tokens, list)
+                    or not tokens or not all(isinstance(t,str) and re.fullmatch('[a-f0-9]{64}', t) for t in tokens)):
+                raise Notice('בחרו קבלות להשלמה')
+            try:
+                return reconcile(scope, data['account'], year_of(data), historical=tokens)
+            except Exception as exc:
+                if (scope.runtime / 'delta-repair-pending.json').exists():
+                    raise Notice('התיקון נקטע. יש לשחזר את הגיבוי המלא לפני המשך העבודה.') from None
+                if str(exc) == 'Preview changed':
+                    raise Notice('הנתונים השתנו. פתחו תצוגה מקדימה חדשה.') from None
+                if str(exc) == 'Resolve pending decisions first':
+                    raise Notice('השלימו תחילה את הבדיקות הממתינות.') from None
+                raise Notice('לא ניתן לאמת את הבחירה. סגרו את Excel ובדקו שוב את הנתונים.') from None
+            finally:
+                invalidate_views()
         if action in ('duplicate-preview', 'duplicate-approve'):
             from src.delta_reconcile import reconcile
             account = data.get('account')

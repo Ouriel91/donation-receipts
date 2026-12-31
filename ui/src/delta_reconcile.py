@@ -1,6 +1,6 @@
 """Offline, explicitly approved repair of managed Delta publications."""
 import argparse
-from contextlib import ExitStack
+from contextlib import ExitStack, nullcontext
 import json
 from uuid import uuid4
 from pathlib import Path
@@ -130,17 +130,21 @@ def _review_pairs(wb, rows, entries, state, queue, base, year, fingerprint):
         yield token, pair, hashes, number
 
 
-def reconcile(scope, account, year, approve=None, *, candidate=None, decision=None):
-    account = identifier(account)
-    scope.require_account(account)
+def reconcile(scope, account, year, approve=None, *, candidate=None, decision=None, historical=None):
+    preview = historical == []
+    if account != 'manual' or historical is None:
+        account = identifier(account)
+        scope.require_account(account)
+    else:
+        scope.require()
     if not 1900 <= year <= 9998:
         raise ValueError('Invalid year')
     path = annual_report(scope.reports, account, year)
-    with operational_lock(scope.runtime) as owner, ExitStack() as stack:
+    with (nullcontext() if preview else operational_lock(scope.runtime)) as owner, ExitStack() as stack:
         marker = safe_path(scope.runtime / 'delta-repair-pending.json')
         combined = annual_report(scope.reports, 'combined', year)
         legacy = safe_path(combined.with_name(f'donation_summary_{year}.xlsx'))
-        if pending(scope) or any(book.with_name('~$' + name).exists()
+        if marker.exists() or pending(scope) or any(book.with_name('~$' + name).exists()
                                  for book in (path, combined, legacy) for name in (book.name, book.name[2:])):
             raise ValueError('Complete pending review and close Excel first')
         if not path.is_file():
@@ -150,11 +154,16 @@ def reconcile(scope, account, year, approve=None, *, candidate=None, decision=No
         stack.callback(wb.close)
         if path.read_bytes() != before:
             raise ValueError('Workbook changed while opening')
-        if INDEX not in wb or wb[INDEX]['D1'].value != 'Full report layout v1':
+        if not preview and (INDEX not in wb or account != 'manual' and wb[INDEX]['D1'].value != 'Full report layout v1'):
             raise ValueError('Expected a managed product workbook')
         catalog_path, state = _publication_catalog(scope.runtime, account)
         queue_path = safe_path(scope.runtime / f'delta-{account}.json')
-        queue = read_state(queue_path, account)
+        if account == 'manual':
+            from src.manual_receipts import _state
+            queue_path = safe_path(scope.runtime / 'manual-intake.json')
+            queue = _state(queue_path)
+        else:
+            queue = read_state(queue_path, account)
         entries, rows = managed_rows(wb)
         original_amounts = {key: metadata(*pair).amount for key, pair in rows.items()}
         previous = {key: (ws.title, row) for key, (ws, row) in rows.items()}
@@ -166,7 +175,29 @@ def reconcile(scope, account, year, approve=None, *, candidate=None, decision=No
         selected = None
         candidates = []
         correction = None
-        for handle, pair, hashes, number in _review_pairs(wb, rows, entries, state, queue, base, year, fingerprint):
+        if historical is not None:
+            watched = [path, catalog_path, queue_path, *dependencies]
+            def versions():
+                return [digest(p.read_bytes()) if p.exists() else None for p in map(safe_path, watched)]
+            stamps = versions()
+            if (stamps[0] != digest(before) or stamps[3:] != inputs[-1]
+                    or _publication_catalog(scope.runtime, account)[1] != state
+                    or (_state(queue_path) if account == 'manual' else read_state(queue_path, account)) != queue):
+                raise ValueError('Preview changed')
+            from src.historical_review import inspect_book
+            group, offers = inspect_book(scope, account, year, wb, entries, rows, state, queue, fingerprint)
+            if stamps != versions() or marker.exists() or pending(scope):
+                raise ValueError('Preview changed')
+            if preview:
+                return group
+            if not historical or len(set(historical)) != len(historical) or not set(historical) <= offers.keys():
+                raise ValueError('Preview changed')
+            correction = dict(offers[t] for t in historical)
+            selected = list(correction)
+            decision = 'fill'
+            candidate = digest(json.dumps(historical).encode())
+        for handle, pair, hashes, number in (() if historical is not None else
+                _review_pairs(wb, rows, entries, state, queue, base, year, fingerprint)):
             candidates.append(dict(token=handle, rows=[previous[k] for k in pair], hashes=hashes))
             if number:
                 candidates[-1]['number'] = number
@@ -182,14 +213,15 @@ def reconcile(scope, account, year, approve=None, *, candidate=None, decision=No
             from src.sync_workbook import COLUMN_HEADERS_HE
             removed = 0
             for key in selected:
+                value = correction[key] if historical is not None else correction
                 ws, n = rows[key]
-                ws.cell(n, _report_field_columns(ws)['receipt_number']).value = correction
-                entries[key]['managed'][COLUMN_HEADERS_HE['receipt_number']] = correction
+                ws.cell(n, _report_field_columns(ws)['receipt_number']).value = value
+                entries[key]['managed'][COLUMN_HEADERS_HE['receipt_number']] = value
                 sha, = entries[key]['documents']
                 for catalog in (state, queue):
                     source = catalog['documents'].get(sha)
                     if source and source.get('metadata'):
-                        source['metadata']['receipt_number'] = correction
+                        source['metadata']['receipt_number'] = value
         else:
             removed = filter_verified_pdf_rows(wb, entries, rows, state, base, year=year,
                                                confirmed_pair=selected if decision == 'duplicate' else None)
@@ -219,14 +251,16 @@ def reconcile(scope, account, year, approve=None, *, candidate=None, decision=No
             for sha in entries[key]['documents']:
                 item = queue['documents'].get(sha)
                 if item:
-                    if item.get('review_decision') or not item['stage'].startswith('published'):
+                    valid_stage = (item.get('stage') == 'extracted' if account == 'manual'
+                                   else item['stage'].startswith('published'))
+                    if item.get('review_decision') or not valid_stage:
                         raise ValueError('Resolve pending decisions first')
                     item['logical_id'] = key
         token = digest(json.dumps([fingerprint, changes, entries, candidate, decision], sort_keys=True).encode())
-        if approve is None:
+        if historical is None and approve is None:
             return {'removed': removed, 'archive_to_survivor': changes, 'approval': token,
                     'amounts': amounts}
-        if approve != token:
+        if historical is None and approve != token:
             raise ValueError('Preview changed')
         if selected:
             from datetime import datetime, timezone
@@ -241,7 +275,11 @@ def reconcile(scope, account, year, approve=None, *, candidate=None, decision=No
                             if decision == 'distinct':
                                 source['review_decision'] = record
         write_sources(wb, entries, rows, state, scope.receipts, account)
-        write_totals(wb, rows, True, preserve_formulas=True)
+        active_rows = rows
+        if account == 'manual':
+            from src.manual_exclusion import apply_workbook_exclusions, excluded_publications
+            active_rows = apply_workbook_exclusions(rows, excluded_publications(state, year))
+        write_totals(wb, active_rows, True, preserve_formulas=True)
         config = load_account_config(scope.accounts, account)
         apply_full_report(wb, rows, entries, state, scope.receipts, account, scope.runtime,
                           workbook_path=path, selected_ids=retained, scoped=True,
@@ -249,10 +287,12 @@ def reconcile(scope, account, year, approve=None, *, candidate=None, decision=No
         refresh_published_rows(entries, {key: rows[key] for key in retained}, state, config, year)
         write_index(wb, entries)
         stamp_published_locations(wb, entries, rows)
-        write_summary(wb, year, rows)
+        write_summary(wb, year, active_rows)
         backup = _snapshot(scope, [path, catalog_path, queue_path, combined, legacy,
                                    scope.runtime / 'product-run-state.json',
                                    scope.runtime / f'combined-{year}-intent.json'], token)
+        if historical is not None and stamps != versions():
+            raise ValueError('Preview changed')
         new_bytes(marker, json.dumps({'snapshot': backup}).encode())
         replace_verified(path, before, wb, backup_dir=scope.runtime / 'report-backups' / account / str(year))
         atomic_json(catalog_path, state)
@@ -444,7 +484,7 @@ def _audit_failure(exc):
     return {'AUDIT_INCOMPLETE': 1, code: 1}
 
 
-def audit_command():
+def audit_command(history=False):
     import web_ui
     from src import installation
     try:
@@ -457,7 +497,21 @@ def audit_command():
         elif safe_path(installation.SETTINGS / 'pending.json').exists() or not (root := installation.legacy()):
             raise ValueError
         web_ui.scope = UserScope.open('local', root)
-        report = audit(web_ui.scope, web_ui.snapshot)
+        if history:
+            from src.historical_review import installation as inspect_installation
+            groups = inspect_installation(web_ui.scope)
+            report = {'groups': []}
+            if not groups:
+                report['NO_YEARS'] = 1
+            from src.product import _accounts
+            names = _accounts(web_ui.scope)
+            for group in groups:
+                label = 'MANUAL' if group['account'] == 'manual' else 'account-' + str(names.index(group['account'])+1)
+                report['groups'].append(dict(year=group['year'], account=label, counts=group['counts']))
+                if group['counts'].get('incomplete'):
+                    report['AUDIT_INCOMPLETE'] = 1
+        else:
+            report = audit(web_ui.scope, web_ui.snapshot)
     except Exception as exc:
         report = _audit_failure(exc)
     print(json.dumps(report))
@@ -466,6 +520,12 @@ def audit_command():
 
 if __name__ == '__main__':
     import sys
+    if sys.argv[1:] == ['--historical']:
+        import contextlib, io, logging, warnings
+        warnings.simplefilter('ignore')
+        logging.disable(logging.CRITICAL)
+        with contextlib.redirect_stderr(io.StringIO()):
+            sys.exit(audit_command(history=True))
     if sys.argv[1:] == ['--audit']:
         sys.exit(audit_command())
     parser = argparse.ArgumentParser(description=__doc__)

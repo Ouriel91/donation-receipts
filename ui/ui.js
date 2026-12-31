@@ -155,8 +155,8 @@ async function openPdf(data){
  setTimeout(()=>URL.revokeObjectURL(url),60000)
 }
 async function issuerDialog(d){
- const request={sha:d.sha,account:d.account}
- const p=await api('proposal',request)
+ const request={sha:d.sha,account:d.account,year:d.year||+$('year').value}
+ const p=await api('proposal',{...request,selected:d.issuer})
  const dialog=document.createElement('dialog')
  dialog.innerHTML='<div class="stack"><h2>השוואה לקבלה המקורית</h2>'+btn('issuerPdf','פתיחת ה־PDF של המקור')+
   '<p>בדקו את הכותרת ואת המספר המודפס. אפשר לאשר רק התאמה הנתמכת במסמך ובמאגר.</p>'+
@@ -172,7 +172,7 @@ async function issuerDialog(d){
    await publishReview('correct',{...request,selected,value:choice.value,fingerprint:choice.fingerprint})
   })
  }
- if(!p.search)show(p)
+ if(!p.search)show(p,d.issuer)
  else $('issuerChoice').textContent='אין הצעה יחידה. חפשו מועמד ובדקו את התאמתו.'
  click('issuerFind',async()=>{
   $('issuerChoice').textContent=''
@@ -670,8 +670,55 @@ async function previewDuplicates(account){
   message('שורות שהועברו לארכיון: '+result.removed+' • גיבוי: '+result.snapshot)
  }finally{lock(false)}
 }
+async function historicalReview(){
+ let groups
+ lock(true)
+ try{groups=await api('history-preview')}finally{lock(false)}
+ const labels={active:'קבלות פעילות',missing:'מספר חסר',recoverable:'ניתן להשלמה',ambiguous:'מספרים סותרים',
+  cross_account_review:'התאמה אפשרית בחשבון אחר',inconsistent:'אין אימות מלא',protected:'ערך מוגן',unresolved:'לא נפתרו',missing_source:'מקור לא מאומת',
+  organization_review:'לבדיקת עמותה',missing_registration:'מספר עמותה חסר',invalid_registration:'מספר עמותה לא תקין',
+  unlisted:'לא נמצא במאגר',registry_unavailable:'מאגר לא זמין',missing_name:'שם חסר',name_mismatch:'שם שונה מהמאגר',
+  identity_conflict:'אי התאמה למקור',pdf_registration:'מספר במסמך',issuer_unverified:'העמותה לא אומתה במסמך',issuer_proposal:'הצעת תיקון עמותה',
+  section46_review:'סעיף 46 ללא אישור מוצג',incomplete:'הבדיקה לא הושלמה'}
+ const dialog=document.createElement('dialog')
+ dialog.innerHTML='<h2>השלמת מספרי קבלה חסרים</h2><p>בדיקה מקומית של כל השנים. בחרו חשבון ושנה לבדיקת המקורות.</p>'+
+  btn('closeHistoryReview','סגירה')+table(['שנה','חשבון','תוצאות','פרטים'],groups.map((g,i)=>[
+   g.year,display(g.account),Object.entries(g.counts).map(([k,v])=>esc(labels[k]||k)+' '+v).join(' · '),
+   btn('showHistory'+i,'הצגה')]),'אין דוחות')+'<div id="historyDetails"></div>'
+ document.body.append(dialog)
+ dialog.onclose=()=>dialog.remove()
+ dialog.showModal()
+ click('closeHistoryReview',()=>dialog.close())
+ function show({year,account,rows}){
+  const area=$('historyDetails')
+  area.innerHTML='<h3>'+display(account)+' • '+year+'</h3>'+table(['בחירה','שורה','עמותה','תאריך','סכום','הצעה','בדיקה','מקור'],
+   rows.map((r,i)=>[r.token?'<input type="checkbox" aria-label="בחירת שורה '+r.row+'" value="'+esc(r.token)+'">':'',
+    esc(r.sheet)+' '+r.row,esc(r.org),identifierText(r.date),esc(r.amount),identifierText(r.number),
+    [r.reason,...r.issues].filter(Boolean).map(k=>esc(labels[k]||k)).join(' · ')+(r.review_issuer?btn('orgHistory'+i,'בדיקת עמותה '+esc(r.issuer||'')):''),
+    r.sha?btn('pdfHistory'+i,'PDF'):'']),'אין פריטים לבדיקה')+
+   '<p>ההשלמה אינה מאחדת תרומות. לאחר השמירה יש לבדוק כפילויות בנפרד.</p>'+(rows.some(r=>r.token)?btn('applyHistory','אישור השלמת המספרים שנבחרו'):'')
+  rows.forEach(({sha,issuer},i)=>{
+   click('pdfHistory'+i,()=>openPdf({account,year,sha}))
+   click('orgHistory'+i,()=>{dialog.close();return issuerDialog({account,year,sha,issuer})})
+  })
+  click('applyHistory',async()=>{
+   const tokens=Array.from(area.querySelectorAll('input:checked'),e=>e.value)
+   if(!tokens.length||!confirm('להשלים מספרי קבלה שנבדקו? כמות: '+tokens.length))return
+   dialog.close()
+   let result
+   lock(true)
+   try{result=await api('history-fill',{account,year,tokens})}finally{lock(false)}
+   await refresh()
+   message('הושלמו '+tokens.length+' מספרי קבלה. גיבוי: '+result.snapshot)
+  })
+  area.scrollIntoView()
+ }
+ groups.forEach((g,i)=>click('showHistory'+i,()=>show(g)))
+ const current=groups.find(g=>g.year===+$('year').value&&g.rows.length)
+ if(current)show(current)
+}
 function reports(){
- return card(Object.entries(state.locations).map(([k,v])=>'<div class="line"><bdi>'+esc(v)+'</bdi>'+btn('open'+k,k==='receipts'?'פתיחת תיקיית הקבלות':k==='reports'?'פתיחת תיקיית הדוחות':'פתיחת תיקיית ההגשות','report')+'</div>').join(''))+card('<h2>דוחות לשנת '+$('year').value+'</h2><small>הקבצים כוללים מידע אישי. שמרו אותם בתיקייה פרטית. קישורים מקומיים עשויים לדרוש את מיקום הדוח המקורי.</small>'+ (state.files.map(a=>'<div class="line"><b>'+(a==='combined'?'דוח מאוחד • '+esc(state.workspace.name):display(a))+'</b><small>נשמר ב־<bdi>'+esc(state.fileDates[a])+'</bdi><span class="oldFile" hidden> • עותק שמור לפני סיום העדכון</span></small>'+(state.accounts.includes(a)?btn('duplicates-'+a,'בדיקת כפילויות','report'):'')+btn('file-'+a,'הורדת Excel','down')+'</div>').join('')||'טרם הופקו דוחות לשנה זו')+btn('combine','עדכון דוח מאוחד','report',true))+historyPanel()
+ return card(btn('historicalReview','השלמת מספרי קבלה חסרים','report'))+card(Object.entries(state.locations).map(([k,v])=>'<div class="line"><bdi>'+esc(v)+'</bdi>'+btn('open'+k,k==='receipts'?'פתיחת תיקיית הקבלות':k==='reports'?'פתיחת תיקיית הדוחות':'פתיחת תיקיית ההגשות','report')+'</div>').join(''))+card('<h2>דוחות לשנת '+$('year').value+'</h2><small>הקבצים כוללים מידע אישי. שמרו אותם בתיקייה פרטית. קישורים מקומיים עשויים לדרוש את מיקום הדוח המקורי.</small>'+ (state.files.map(a=>'<div class="line"><b>'+(a==='combined'?'דוח מאוחד • '+esc(state.workspace.name):display(a))+'</b><small>נשמר ב־<bdi>'+esc(state.fileDates[a])+'</bdi><span class="oldFile" hidden> • עותק שמור לפני סיום העדכון</span></small>'+(state.accounts.includes(a)?btn('duplicates-'+a,'בדיקת כפילויות','report'):'')+btn('file-'+a,'הורדת Excel','down')+'</div>').join('')||'טרם הופקו דוחות לשנה זו')+btn('combine','עדכון דוח מאוחד','report',true))+historyPanel()
 }
 function render(){
  const info=state.installation
@@ -723,6 +770,7 @@ function render(){
  bindTools()
  if(page==='automation')schedulePanel()
  click('start',()=>go(state.accounts.length?'scan':'accounts'));click('manual',()=>go('upload'));click('inspect',()=>go('review'));click('reports',()=>go('report'))
+ click('historicalReview',historicalReview)
  state.accounts.forEach(a=>click('duplicates-'+a,()=>previewDuplicates(a)))
  click('combine',()=>begin('combined'));click('registry',()=>begin('registry'))
  click('registryImport',()=>{

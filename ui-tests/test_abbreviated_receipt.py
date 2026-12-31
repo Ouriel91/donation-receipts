@@ -55,3 +55,27 @@ def test_context_and_exclusions():
     other = title.replace('0017', '12345678')
     assert not reader._find_receipt_number_in_text(other, excluded)
     assert not reader.receipt_numbers_in_text(other, excluded)
+
+
+def test_private_heading_diagnostic(tmp_path):
+    import InspectHeading as diag
+    import json
+    aliases = {}
+    assert diag.masked("תרומה\u200f - מס׳ קבלה : 0007\r\n", aliases) == (
+        "תרומה\u200f - מס׳ קבלה : <N1/4>\r\n")
+    path = tmp_path / 'private-example.pdf'
+    with pymupdf.open() as doc:
+        page = doc.new_page()
+        page.draw_rect((10, 10, 460, 75), fill=(0, 0, 1))
+        writer = pymupdf.TextWriter(page.rect)
+        writer.append((30, 50), "תרומה - מס' קבלה : 0007")
+        writer.append((30, 95), 'SyntheticPerson 987654')
+        writer.write_text(page, color=(1, 1, 1))
+        doc.save(path)
+    report = diag.inspect_pdf(path)
+    assert set(report) == {'pypdf', 'PyMuPDF'}
+    for data in report.values():
+        assert data['raw'] and data['normalized']
+        assert data['receipt_number'] == '<N1/4>'
+    assert not any(value in json.dumps(report, ensure_ascii=False)
+                   for value in ('private-example', 'SyntheticPerson', '987654', '0007'))

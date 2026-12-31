@@ -7,6 +7,7 @@ from src.private_git_guard import audit, check_blob
 
 
 @pytest.mark.parametrize('name', [
+    'ui/InspectHeading.py', 'ui/src/historical_review.py',
     'ui/src/delta_reconcile.py', 'ui/src/sync_workbook.py', 'ui/ui.js',
     'ui/src/receipt_metadata_extractor.py', 'ui/web_ui.py', 'ui-tests/test_delta_reissue_product.py',
 ])

@@ -295,6 +295,14 @@ REVIEWED_SYNTHETIC_SOURCES.setdefault('ui/web_ui.py', set()).update({
     '2745600c8632499ace02d0fa709ac1de1869d9311813d23574af70bcc19c53ea',
 })
 
+# Historical receipt review, masked heading diagnostic and synthetic tests.
+REVIEWED_SYNTHETIC_SOURCES.setdefault('ui/InspectHeading.py', set()).add('05a6ace56b3cc0fdcea1b3f4d85a7c1e1cee626bb4c3aa41360e49de2bf2255c')
+REVIEWED_SYNTHETIC_SOURCES.setdefault('ui/src/historical_review.py', set()).add('366ebaee7513d195c967a2bac27aabfc1b243a6fcd360d924b39d8acde50980e')
+REVIEWED_SYNTHETIC_SOURCES.setdefault('ui/src/delta_reconcile.py', set()).add('c3e33818f6e74d3fa941fbbe8d44b1c2a656087e6d6bc573bdb700251e2488be')
+REVIEWED_SYNTHETIC_SOURCES.setdefault('ui/ui.js', set()).add('ebb7f9a1275ca1d447aa51a0819f661b5874672b8dbaca7c81f77d575ef9785e')
+REVIEWED_SYNTHETIC_SOURCES.setdefault('ui/web_ui.py', set()).add('eb7e96ae2c9e3a7c4427a3f3e9d6614b9369a31206ed4c83ff119bd30661b352')
+REVIEWED_SYNTHETIC_SOURCES.setdefault('ui-tests/test_delta_reissue_product.py', set()).add('eec4d20d002c1e133cbc1e074fecf9b0354be1c4e85c1cf741ce5e2d3ce5967c')
+
 def _marker(text):
     key = '["\\\']?(?:' + '|'.join(sorted(PRIVATE_KEYS)) + ')["\\\']?'
     pattern = '(?<![A-Za-z0-9_-])' + key + '\\s*(?::|=|>)' + '|<' + key + '(?=\\s|/|>)' + '|^[ \\t]*\\[\\[?\\s*' + key + '(?=\\s*[\\].])' + '|^[ \\t]*' + key + '\\s*\\.[\\w.-]+\\s*='
