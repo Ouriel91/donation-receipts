@@ -491,7 +491,7 @@ def receipt_source_evidence(path, meta):
     """Receipt scope shared by historical Dedup and monthly link verification."""
     from src import receipt_summary as reader
     from src.hebrew_text_normalizer import normalize_hebrew_text
-    from src.receipt_metadata_extractor import receipt_numbers_in_text, receipt_amounts_in_text, explicit_payment_totals
+    from src.receipt_metadata_extractor import receipt_numbers_in_text, receipt_amounts_in_text, explicit_payment_totals, _date_candidates
     from src.receipt_deduplication import _identity, receipt_amount
     raw = ''
     for extract in (reader.extract_text_from_pdf, reader.extract_text_from_pdf_pymupdf):
@@ -507,7 +507,9 @@ def receipt_source_evidence(path, meta):
     amounts = explicit_payment_totals(raw, normalize_hebrew_text(raw)) or ({receipt_amount(value) for value in receipt_amounts_in_text(raw)} - {None})
     source_fields={field:getattr(meta,field) for field in ('registration_number','receipt_number','receipt_date','amount')}
     if len(numbers)==1:source_fields['receipt_number']=next(iter(numbers))
+    dates = (_date_candidates(raw) | _date_candidates(normalize_hebrew_text(raw))) - {None}
     return {'sha256': digest(path.read_bytes()), 'source_fields':source_fields, 'receipt_numbers':sorted(numbers),
+            'dates': sorted(dates),
             'multiple_amounts':len(amounts)>1, 'amounts': sorted(str(amount) for amount in amounts), 'core':(identity_values[0],identity_values[2],identity_values[3])}
 
 

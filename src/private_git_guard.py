@@ -410,6 +410,12 @@ REVIEWED_SYNTHETIC_SOURCES.setdefault('ui/src/receipt_metadata_extractor.py', se
 REVIEWED_SYNTHETIC_SOURCES.setdefault('ui/src/sync_workbook.py', set()).add('1e44c5efb85caf8c6784e568de53afcc39455100074ec230ee02defd16a2ee61')
 REVIEWED_SYNTHETIC_SOURCES.setdefault('ui/ui.js', set()).add('f30b379628c4b1b3349e15f3e06f550dbaba2577fd2cf3a4b0fc81144f69520e')
 
+# Three-defect remediation: exact reviewed source and synthetic test blobs.
+REVIEWED_SYNTHETIC_SOURCES.setdefault('ui-tests/test_final_receipt_stabilization.py', set()).add('fd7b4cc1271f548892ba0e7801a5bc9c38e1db4e41108dd5809c9f2936555342')
+REVIEWED_SYNTHETIC_SOURCES.setdefault('ui/src/delta_reconcile.py', set()).add('d0e1a3d0075b2f8490e153646e82151543fe5ea1afd5d67df82c9ebdd5334880')
+REVIEWED_SYNTHETIC_SOURCES.setdefault('ui/src/receipt_metadata_extractor.py', set()).add('9c5c87445df7f66e06e71a326d1c4ec6b06270059409ada0d9f712f7161ce847')
+REVIEWED_SYNTHETIC_SOURCES.setdefault('ui/src/sync_workbook.py', set()).add('d418ccba082d4fd17596ffbed31289f4200d096e075b5413861ff56079b64ee2')
+
 def _marker(text):
     key = '["\\\']?(?:' + '|'.join(sorted(PRIVATE_KEYS)) + ')["\\\']?'
     pattern = '(?<![A-Za-z0-9_-])' + key + '\\s*(?::|=|>)' + '|<' + key + '(?=\\s|/|>)' + '|^[ \\t]*\\[\\[?\\s*' + key + '(?=\\s*[\\].])' + '|^[ \\t]*' + key + '\\s*\\.[\\w.-]+\\s*='

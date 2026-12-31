@@ -178,10 +178,18 @@ def _review_pairs(wb, rows, entries, state, queue, base, year, fingerprint, focu
         paths = document_paths(base.parent, base.name, state, [sha])
         if len(paths) != 1 or paths[0].suffix.lower() != '.pdf':
             return reject('source_path_or_hash')
+        manual_fields = {field for field, events in corrections.items() if events[-1]['origin'] == 'manual_entry'}
         if base.name == 'manual':
             from src.manual_receipts import _inspect as inspect_manual
             fresh, error = inspect_manual(paths[0], paths[0].read_bytes(), year, source_name='sample.pdf')
-            if error:
+            # A published, source-owned manual correction can resolve a
+            # newly missing/ambiguous field, but never an unsupported document
+            # or conflicting receipt identity. The source proof below still
+            # checks the independent evidence and all protected fields.
+            correctable = (error == 'ambiguous_donation_amount' and 'amount' in manual_fields
+                           or error == 'missing_or_ambiguous_date_or_amount' and bool({'amount', 'receipt_date'} & manual_fields)
+                           or error == 'organization_review' and bool({'organization_name', 'registration_number'} & manual_fields))
+            if error and not correctable:
                 return reject('Protected decision')
         else:
             fresh = _extract_row(paths[0], base.name, None, year, source_name='sample.pdf')
@@ -190,31 +198,34 @@ def _review_pairs(wb, rows, entries, state, queue, base, year, fingerprint, focu
                 or any(note in fresh.notes for note in IDENTIFIER_REVIEW_NOTES.values())
                 or 'לא ניתן לקרוא את הקובץ' in fresh.notes):
             return reject('source_identity_mismatch' if not proof['multiple_amounts'] else 'multiple_amounts')
-        # Keep fresh extraction intact for display. Only an approved manual
-        # correction of this exact source can explain a recurring discrepancy.
+        # The approved, source-bound manual field is the operator's evidence.
+        # Fresh extraction remains intact for display and can change or be
+        # missing. Verified-extraction history never substitutes for a fresh
+        # value; conflicting reporting and donor IDs remain protected.
         adjusted = replace(fresh)
         differences = {}
-        for field, events in corrections.items():
+        for field in corrections:
             actual, current = getattr(fresh, field), getattr(published, field)
             if same(field, actual, current):
                 continue
-            last = events[-1]
-            # Nonempty conflicting donor identifiers and reporting numbers
-            # require their own protected review, even after a field edit.
-            if (last['origin'] != 'manual_entry' or field == 'tax_report_number'
-                    or field == 'donor_id' and actual
-                    or not any(same(field, actual, event['before'])
-                               or field == 'organization_name' and actual == event.get('extracted')
-                               for event in events)):
+            if (field not in manual_fields or field == 'tax_report_number'
+                    or field == 'donor_id' and actual):
                 return reject('source_identity_mismatch')
             setattr(adjusted, field, current)
             differences[field] = dict(extracted=actual, confirmed=current)
         number = adjusted.receipt_number
-        # A conflicting independently labelled receipt number remains protected.
-        if (proof['receipt_numbers'] != ([number] if number else [])
+        # Absence of a labelled number is not a conflict when the owner has
+        # supplied that source's number. A contradictory labelled value is.
+        number_proven = proof['receipt_numbers'] == ([number] if number else [])
+        if (not number_proven and not ('receipt_number' in manual_fields and number and not proof['receipt_numbers'])
                 or core[1] and core[1] != number and not (key == focus and proposed == number)
                 or key == focus and proposed is not None and proposed != number
-                or 'תאריך מתוך שם הקובץ' in fresh.notes and 'receipt_date' not in differences):
+                or 'תאריך מתוך שם הקובץ' in fresh.notes and 'receipt_date' not in manual_fields):
+            return reject('source_identity_mismatch')
+        # Keep independent contradictory source-date evidence protected. An
+        # absent or changed parser date alone is not a source-date conflict.
+        if ('receipt_date' in manual_fields and len(proof['dates']) == 1
+                and proof['dates'][0] != published.receipt_date):
             return reject('source_identity_mismatch')
         for meta in (adjusted, effective_metadata(item)):
             expected = (core[0], number or None, *core[2:]) if meta is adjusted else core
@@ -227,9 +238,10 @@ def _review_pairs(wb, rows, entries, state, queue, base, year, fingerprint, focu
                 or effective_metadata(queued).donor_id != published.donor_id
                 or effective_metadata(queued).tax_report_number != published.tax_report_number):
             return reject('queue_mismatch')
-        manual_amount = bool(corrections.get('amount') and corrections['amount'][-1]['origin'] == 'manual_entry')
+        manual_amount = 'amount' in manual_fields
         details = dict(published=values(published), extracted=values(fresh), differences=differences,
-                       amount_verified=bool(fresh.payment_total_verified or fresh.explicit_amount_verified),
+                       amount_verified=bool((fresh.payment_total_verified or fresh.explicit_amount_verified)
+                                            and same('amount', fresh.amount, published.amount)),
                        amount_confirmed=manual_amount,
                        receipt_numbers=proof['receipt_numbers'], monetary_evidence=proof['amounts'],
                        corrections=[event for events in corrections.values() for event in events])

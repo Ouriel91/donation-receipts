@@ -534,6 +534,7 @@ _TOTAL_LABEL = re.compile(r'(?<![א-ת])(?:ס[ה]?["״]כ|הס["״]כ|כ["״]ה�
 _AMOUNT_LABEL = re.compile(r'(?<![א-ת])(?:סכום|םוכס)(?![א-ת])')
 _DONATION_LABEL = re.compile(r'(?<![א-ת])(?:ה?תרומה|המורתה?|ה?תרומות|תומורתה?)(?![א-ת])')
 _CURRENCY_LABEL = re.compile(r'₪|(?<![א-ת])(?:ש["״]ח|ח["״]ש|שקל(?: חדש)?|לקש(?: שדח)?)(?![א-ת])')
+_ANNUAL_TOTAL_QUALIFIER = re.compile(r'(?<![א-ת])(?:שנתי(?:ת|ים|ות)?|יתנש|תיתנש|םייתנש|תויתנש)(?![א-ת])')
 _TOTAL_QUALIFIER = re.compile(r'(?<![א-ת])(?:לתשלום|םולשתל|ה?תרומות|תומורתה?|שנתי(?:ת|ים|ות)?|יתנש|תיתנש|םייתנש|תויתנש)(?![א-ת])')
 # Aggregate evidence requires an explicit cumulative or historical period.
 _HISTORICAL_AMOUNT_LABEL = re.compile(
@@ -556,7 +557,13 @@ def _current_amount_text(text):
         return _TOTAL_LABEL.search(line) and not _TOTAL_QUALIFIER.sub('', _TOTAL_LABEL.sub('', line)).strip(' \t:：')
 
     for index, line in enumerate(lines):
-        if not _HISTORICAL_AMOUNT_LABEL.search(line):
+        annual_total = bool(_TOTAL_LABEL.search(line) and _ANNUAL_TOTAL_QUALIFIER.search(line))
+        if annual_total:
+            # Annual qualifies a total only when the line is a total label
+            # and optional money, rather than an annual membership/item.
+            rest = _TOTAL_QUALIFIER.sub('', _TOTAL_LABEL.sub('', _CURRENCY_LABEL.sub('', line))).strip(' \t:：')
+            annual_total = not rest or bool(re.fullmatch(_TABLE_MONEY, rest))
+        if not annual_total and not _HISTORICAL_AMOUNT_LABEL.search(line):
             continue
         # PDF readers may separate the qualifier, grand-total label and
         # isolated currency amount. Never discard a neighboring complete
@@ -567,7 +574,7 @@ def _current_amount_text(text):
         remainder = _HISTORICAL_AMOUNT_LABEL.sub('', line)
         remainder = _TOTAL_QUALIFIER.sub('', _TOTAL_LABEL.sub('', remainder))
         remainder = _DONATION_LABEL.sub('', _AMOUNT_LABEL.sub('', remainder))
-        if not _CURRENCY_LABEL.search(line) and remainder.strip(' \t:：'):
+        if not annual_total and not _CURRENCY_LABEL.search(line) and remainder.strip(' \t:：'):
             continue
         adjacent = {i for i in (index - 1, index + 1) if 0 <= i < len(lines)}
         labels = {i for i in adjacent if total_only(lines[i])}
@@ -597,7 +604,7 @@ def _explicit_amount_candidates(text: str):
         if _QUANTITY_LABEL.search(line):
             continue
         total = _TOTAL_LABEL.search(line)
-        donation_amount = _AMOUNT_LABEL.search(line) and _DONATION_LABEL.search(line)
+        donation_amount = _DONATION_LABEL.search(line)
         if not (total or donation_amount):
             continue
         if not _CURRENCY_LABEL.search(line):
