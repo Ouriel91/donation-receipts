@@ -386,6 +386,7 @@ REVIEWED_SYNTHETIC_SOURCES.setdefault('ui/src/delta_reconcile.py', set()).add('e
 REVIEWED_SYNTHETIC_SOURCES.setdefault('ui/web_ui.py', set()).add('86410cd0a3760bfd9eefa78a2b886a6b6ae66da13bb5cd4178e645b3fa08c37e')
 REVIEWED_SYNTHETIC_SOURCES.setdefault('ui/ui.js', set()).add('67f1923d9f394f0fee098fe9fee67f16c5d4010403ac25662c2147b78db03cc4')
 REVIEWED_SYNTHETIC_SOURCES.setdefault('ui-tests/test_final_receipt_stabilization.py', set()).add('dc2b4b4774e676a7b9080860fba44f92e754c76c02a6ce06241546a333b9fb44')
+REVIEWED_SYNTHETIC_SOURCES.setdefault('ui-tests/test_final_receipt_stabilization.py', set()).add('0d9f06394d397da2159377fb26751a023edc13d1b675fbfff186a508f4c9a987')
 
 
 

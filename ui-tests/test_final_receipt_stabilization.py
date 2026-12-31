@@ -5,7 +5,7 @@ from decimal import Decimal
 import pymupdf
 import pytest
 
-from test_review_phase3 import scope, NUMBER, NAME
+from test_review_phase3 import scope, NUMBER, NAME, evidence
 import web_ui
 from src.hebrew_text_normalizer import normalize_hebrew_text
 from src.pdf_text_extractor import extract_text_from_pdf_bytes, extract_text_from_pdf_pymupdf_bytes
@@ -121,6 +121,10 @@ def test_healthy_amount_correction(scope, monkeypatch):
     account_book = annual_report(scope.reports, 'box', 2023)
     original_book = account_book.read_bytes()
     original_pdf = path.read_bytes()
+    from src.historical_review import installation
+    group, = installation(scope)
+    assert group['counts']['verified_total_differs'] == 1
+    assert account_book.read_bytes() == original_book and path.read_bytes() == original_pdf
     offer = web_ui.dispatch('receipt-edit-preview', request)
     assert offer['current']['amount'] == '1' and offer['sources'][0]['fields']['amount'] == '500'
     assert offer['editable']
@@ -335,3 +339,81 @@ def test_reporting_revalidated_after_donor_edit(scope, monkeypatch):
     corrected, = web_ui.snapshot(2026)['rows']
     assert corrected['finding']['changed'] and not corrected['finding']['verified']
     assert 'donor_name' in corrected['manualFields']
+
+
+
+def test_multisource_edit(scope, monkeypatch):
+    test_asymmetric_source_pair(scope, monkeypatch, 'fill-archive')
+    view = web_ui.snapshot(2023)
+    row, = view['rows']
+    assert len(row['sources'][0][2].split(',')) == 2
+    request = dict(id=row['id'], year=2023, revision=view['revision'])
+    offer = web_ui.dispatch('receipt-edit-preview', request)
+    assert len(offer['sources']) == 2
+    payload = dict(request, token=offer['token'], fields={'amount':'520'})
+    proposal = web_ui.dispatch('receipt-edit-propose', payload)
+    web_ui.dispatch('receipt-edit-save', dict(payload, approval=proposal['approval']))
+    assert publish_year(scope, monkeypatch)['total'] == 520
+    assert len(web_ui.snapshot(2023)['rows']) == 1
+
+
+def test_previous_eligibility_recheck(scope, monkeypatch):
+    path = scope.receipts / 'box' / '2023' / '02_February' / 'sample.pdf'
+    receipt(path, 'סה"כ ₪150.00')
+    publish_year(scope, monkeypatch)
+    web_ui.dispatch('import-proof', evidence())
+    view = web_ui.snapshot(2023)
+    row, = view['rows']
+    assert row['eligible']
+    request = dict(id=row['id'], year=2023, revision=view['revision'])
+    offer = web_ui.dispatch('receipt-edit-preview', request)
+    amount = dict(request, token=offer['token'], fields={'amount':'500'})
+    proposed = web_ui.dispatch('receipt-edit-propose', amount)
+    web_ui.dispatch('receipt-edit-save', dict(amount, approval=proposed['approval']))
+    view = web_ui.snapshot(2023)
+    row, = view['rows']
+    assert row['eligible'] and row['money'] == view['approved'] == view['creditInfo']['basis'] == 500
+    package = web_ui.dispatch('package', dict(year=2023, revision=view['revision'], selection=[row['id']]))
+    assert package['total'] == 500 and package['count'] == 1
+    from openpyxl import load_workbook
+    book = load_workbook(Path(package['path']) / 'combined-2023.xlsx')
+    try:
+        assert book.active.cell(2, 5).value == 500
+        assert book.active.cell(3, 5).value == 500
+    finally:
+        book.close()
+    request = dict(id=row['id'], year=2023, revision=view['revision'])
+    offer = web_ui.dispatch('receipt-edit-preview', request)
+    payload = dict(request, token=offer['token'], fields={'receipt_date':'2025-01-17'})
+    proposal = web_ui.dispatch('receipt-edit-propose', payload)
+    web_ui.dispatch('receipt-edit-save', dict(payload, approval=proposal['approval']))
+    view = web_ui.snapshot(2025)
+    row, = view['rows']
+    assert not row['eligible'] and row['eligibility'] == 'unknown'
+    assert web_ui.snapshot(2023)['total'] == 0
+
+
+def test_unrelated_edit_pending_pair(scope, monkeypatch):
+    folder = scope.receipts / 'box' / '2023' / '02_February'
+    missing, known, other = folder / 'missing.pdf', folder / 'known.pdf', folder / 'other.pdf'
+    receipt(missing, 'סה"כ ₪500.00', 'מסמך ראשון')
+    receipt(known, 'סה"כ ₪500.00', 'מסמך שני')
+    receipt(other, 'סה"כ ₪90.00', number='73107', date='18/02/2023')
+    def older_read(path, *args, **kwargs):
+        result = _extract_row(path, *args, **kwargs)
+        if path == missing:
+            result.receipt_number = ''
+        return result
+    with monkeypatch.context() as old:
+        old.setattr('src.sync_state._extract_row', older_read)
+        view = publish_year(scope, old)
+    row = next(r for r in view['rows'] if r['receipt'] == '73107')
+    request = dict(id=row['id'], year=2023, revision=view['revision'])
+    offer = web_ui.dispatch('receipt-edit-preview', request)
+    payload = dict(request, token=offer['token'], fields={'amount':'110'})
+    proposal = web_ui.dispatch('receipt-edit-propose', payload)
+    assert not proposal['possibleDuplicates']
+    web_ui.dispatch('receipt-edit-save', dict(payload, approval=proposal['approval']))
+    after = web_ui.snapshot(2023)
+    assert after['total'] == 1110 and len(after['rows']) == 3
+    assert sum(r[1] == 'possible_duplicate' for r in after['review']) == 1
