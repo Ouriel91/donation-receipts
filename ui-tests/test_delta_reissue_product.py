@@ -339,6 +339,17 @@ def test_installed_patterns(env, monkeypatch, case):
         assert sorted(n for ws,n in rows.values() if metadata(ws,n).receipt_number in ('','12345')) == list(positions)
     run_combined(user, year)
     if case == 'row':
+        assert web_ui.dispatch('view', dict(year=year))['publishedSnapshotMatches']
+        published = path.read_bytes()
+        path.write_bytes(published + b'synthetic revision')
+        try:
+            assert not web_ui.dispatch('view', dict(year=year))['publishedSnapshotMatches']
+        finally:
+            path.write_bytes(published)
+        with monkeypatch.context() as pending:
+            pending.setattr(web_ui.publication, 'pending', lambda scope: {
+                'targets': [{'year': year, 'account': 'primary'}]})
+            assert not web_ui.dispatch('view', dict(year=year))['publishedSnapshotMatches']
         for missing, value in [(True, '0017'), (False, 'AB-0018/2')]:
             view = web_ui.snapshot(year)
             row = next(r for r in view['rows'] if (not r['receipt']) == missing and r['receipt'] != '0017')
@@ -382,12 +393,47 @@ def test_installed_patterns(env, monkeypatch, case):
     if case == 'browser':
         import subprocess
         from http.server import ThreadingHTTPServer
-        from threading import Thread
+        from threading import Thread, local
         from src import historical_review
 
         def forbidden(*args, **kwargs):
             pytest.fail('The browser must not run a historical audit')
         monkeypatch.setattr(historical_review, 'installation', forbidden)
+        # Request-level tripwires catch stray source reads even if they bypass
+        # the historical audit entry point. Publishing can hash source files
+        # while rebuilding COMBINED under the existing transaction guards.
+        current = local()
+        dispatch = web_ui.dispatch
+        read_bytes = Path.read_bytes
+        inspect = historical_review._inspect
+
+        def recorded_read(path):
+            if path.suffix.lower() == '.pdf' and hasattr(current, 'pdfs'):
+                current.pdfs.add(path)
+            return read_bytes(path)
+
+        def recorded_inspect(*args, **kwargs):
+            if hasattr(current, 'inspected'):
+                current.inspected.append(args[5])
+            return inspect(*args, **kwargs)
+
+        def audited_dispatch(action, data):
+            current.pdfs, current.inspected = set(), []
+            try:
+                result = dispatch(action, data)
+                if action in ('view', 'status'):
+                    assert not current.pdfs and not current.inspected
+                elif action == 'number-preview':
+                    assert len(current.pdfs) == len(current.inspected) == 1
+                elif action == 'number-save':
+                    assert len(current.inspected) == 1
+                return result
+            finally:
+                del current.pdfs, current.inspected
+
+        monkeypatch.setattr(Path, 'read_bytes', recorded_read)
+        monkeypatch.setattr(historical_review, '_inspect', recorded_inspect)
+        monkeypatch.setattr(web_ui, 'dispatch', audited_dispatch)
         monkeypatch.setattr(web_ui, 'key', '0' * 64)
         with ThreadingHTTPServer(('127.0.0.1', 0), web_ui.Request) as server:
             host = f'127.0.0.1:{server.server_port}'
@@ -438,7 +484,7 @@ def test_installed_patterns(env, monkeypatch, case):
         assert offer['suggestion'] == '0017' and offer['token'] in tokens
         tokens.sort(key=lambda t: t != offer['token'])
         reconcile(user, 'primary', year, historical=tokens[:1])
-        with pytest.raises(web_ui.Notice, match='התיישנה'):
+        with pytest.raises(ValueError, match='Preview changed'):
             reconcile(user, 'primary', year, historical=tokens[1:])
         with closing(load(path)) as wb:
             _, rows = managed_rows(wb)

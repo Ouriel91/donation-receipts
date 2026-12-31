@@ -297,9 +297,9 @@ async function correction(browser,origin){
  const context=await browser.newContext()
  const p=await context.newPage()
  p.setDefaultTimeout(20000)
- const requests=[],errors=[]
+ const requests=[],errors=[],confirmations=[]
  context.on('request',r=>{if(r.method()==='POST')requests.push(new URL(r.url()).pathname)})
- p.on('dialog',d=>d.accept())
+ p.on('dialog',d=>{confirmations.push(d.message());return d.accept()})
  p.on('pageerror',err=>errors.push(err.message))
  await p.clock.setFixedTime(new Date('2025-04-01T12:00:00Z'))
  const launch=origin+'/#'+'0'.repeat(64)
@@ -308,12 +308,14 @@ async function correction(browser,origin){
  step='installed launch'
  await p.goto(launch)
  await displayed(2025)
+ assert(await p.evaluate(()=>state.publishedSnapshotMatches))
  assert.equal(await missing.count(),2)
  assert.equal(await p.locator('[data-duplicate-review]').count(),0)
  assert.deepEqual(requests.filter(a=>a!=='/status'),['/view'])
  step='installed year navigation'
  await p.selectOption('#year','2024')
  await displayed(2024)
+ assert.equal(await p.evaluate(()=>state.publishedSnapshotMatches),false)
  await p.selectOption('#year','2025')
  await displayed(2025)
  step='installed filters and refresh'
@@ -360,6 +362,8 @@ async function correction(browser,origin){
  await p.waitForFunction(()=>!busy)
  assert.equal(await missing.count(),0)
  assert.equal(requests.filter(a=>a==='/duplicate-approve').length,1)
+ assert(confirmations.some(text=>text.includes('האיחוד ידרוש אישור נפרד')))
+ assert(!confirmations.some(text=>text.includes('יועברו לארכיון')))
  await p.selectOption('#issue','')
  assert.equal(await p.locator('#receipts tbody tr').count(),7)
  assert.equal(await p.locator('[data-duplicate-review]').count(),2)
@@ -380,6 +384,7 @@ async function correction(browser,origin){
  await p.locator('[data-duplicate-review]').first().click()
  await readBoth('archive')
  await p.waitForFunction(()=>!busy&&state.rows.length===6)
+ assert(confirmations.some(text=>text.includes('יועברו לארכיון')))
  assert.equal(await p.locator('[data-duplicate-review]').count(),0)
  assert.equal(await p.locator('[data-number]').count(),0)
  assert.deepEqual(await p.evaluate(()=>state.rows.map(r=>r.receipt).sort()),

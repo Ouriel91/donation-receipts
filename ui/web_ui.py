@@ -819,7 +819,8 @@ def snapshot(year, review_paths=None, *, published_only=False):
         estimate.update(reporting.summary(rows))
     if warning or not revision:
         estimate['estimate'] = None
-    return dict(publicationTrusted=trusted, sourceCoverage=coverage, publicationPending=bool(waiting),registry=registry_info, storageWarning=scope.project == ROOT and location.legacy_risk(),
+    binding = dict(publishedSnapshotMatches=trusted) if published_only else dict(publicationTrusted=trusted)
+    return dict(**binding, sourceCoverage=coverage, publicationPending=bool(waiting),registry=registry_info, storageWarning=scope.project == ROOT and location.legacy_risk(),
                 workspace=household(),accounts=list(people),people=people, files=list(paths),
                 fileDates={a:datetime.fromtimestamp(p.stat().st_mtime).strftime('%d/%m/%Y %H:%M') for a,p in paths.items()},
                 months=months, total=float(total),
@@ -1519,7 +1520,8 @@ def dispatch(action, data):
             year = year_of(data)
             preview = action == 'number-preview'
             view = snapshot(year, published_only=preview)
-            if not view['publicationTrusted'] or not view['revision'] or view['revision'] != data.get('revision'):
+            verified = view['publishedSnapshotMatches'] if preview else view['publicationTrusted']
+            if not verified or not view['revision'] or view['revision'] != data.get('revision'):
                 check_publication(year, data.get('revision'), published_only=preview)
                 raise Notice('התצוגה התיישנה. רעננו ופתחו את הקבלה מחדש.')
             matches = [r for r in view['rows'] if r['id'] == data.get('id')]

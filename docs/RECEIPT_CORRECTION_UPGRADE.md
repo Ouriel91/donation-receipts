@@ -18,9 +18,9 @@ The source correction and export paths recheck live evidence. Receipt publicatio
 
 | Runtime file | SHA-256 |
 |---|---|
-| `ui/web_ui.py` | `37af234d001b6b27f1a21465c249f441ee4b0f7e51d04b9beb6a0f938a86faac` |
-| `ui/ui.js` | `b5548b4033724ce76af84a45d5479052c8638b0694a972a72a9ca006c9bcaab8` |
-| `ui/src/delta_reconcile.py` | `5542ab74401a7c54490db08c9201d3d3f6dc26e67d9bb5013c75b55b77f2d9fc` |
+| `ui/web_ui.py` | `829c82e153e0668fd88c8110a691b7ad3cb1158a2f506b5741a7d6c75f53de76` |
+| `ui/ui.js` | `4309a111a390c31a0775c742e3e586c6c67f8863aa989813dd4caab62c55f753` |
+| `ui/src/delta_reconcile.py` | `3c32454e7342c9810c6dfd53126319a2f08e6cd7a640059a77a379cb2418d9a5` |
 | `ui/src/historical_review.py` | `2cb4c1ee4726ead6cb6dd5fd894baf54de31955c054cf6ceef6e628dcd2e02fe` |
 
 The optional offline diagnostic can be run locally from the installed app directory with `.\.venv\Scripts\python.exe -B -m src.delta_reconcile --historical`. It prints audit counts. Run it against an installation only when you intend to inspect its source files.
@@ -51,4 +51,24 @@ For regression coverage, set `RECEIPT_BROWSER=1` and a fresh temporary `LOCALAPP
 
 Run `node ui-tests/browser.cjs` from the repository root for the desktop and narrow UI scenarios.
 
-<!-- RESULTS -->
+## Measured results
+
+Linux x86-64, CPython 3.14.10, openpyxl 3.1.5, PyMuPDF 2.3, pypdf 7.4.2, Node 24.22.2, and headless Chromium 158.0.8127.0. The profiler used the same synthetic installation for both builds. Windows launch time and Task Scheduler behavior require a Windows host.
+
+Times are medians of two completed deployed trials and three candidate trials. A third deployed trial timed out during year navigation.
+
+| Browser journey | Deployed | Candidate |
+|---|---:|---:|
+| Cold launch to visible table | 9.32 s | 7.57 s |
+| Warm launch to visible table | 8.72 s | 1.40 s |
+| Switch to the 155-row year | 10.60 s | 1.36 s |
+| Ordinary refresh of the 155-row year | 11.24 s | 2.04 s |
+| Switch years across all seven reports | 6.90 s | 1.02 s |
+| Open the missing-number dialog | Button absent at the 15 s limit | 4.53 s |
+| Save and show the updated report | Blocked by unavailable control | 17.30 s |
+| Missing-number action present at first table render | 0 of 2 | 3 of 3 |
+| Browser requests to `/quality` per trial | 15 | 0 |
+
+The first deployed 155-row snapshot spent 2.73 s opening the source workbooks, hashing PDFs, and validating their active publications, out of 3.67 s total on the server. The reviewed candidate compares published workbook hashes during ordinary views. Its 155-row publication stamp check took about 30–39 ms and the combined snapshot took about 1 s. Saving still performs live validation, backs up the affected files, writes the source workbook, and rebuilds COMBINED.
+
+The Chrome test exercises the real local HTTP handler, saved workbooks, PDF response, focused pair completion, deferred archival, and explicit archival. It checks zero audit requests as well as no PDF reads from normal view and status calls. The synthetic March flow uses controlled extraction output to represent a previously published missing number. Real PDF extraction is covered separately by the abbreviated-receipt regression tests and by the performance fixture.

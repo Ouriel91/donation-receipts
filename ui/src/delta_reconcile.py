@@ -224,7 +224,7 @@ def reconcile(scope, account, year, approve=None, *, candidate=None, decision=No
                     or (_state(queue_path) if account == 'manual' else read_state(queue_path, account)) != queue):
                 raise ValueError('Preview changed')
         if historical is not None:
-            from src.historical_review import inspect_book
+            from src.historical_review import correction_error, inspect_book
             group, offers = inspect_book(scope, account, year, wb, entries, rows, state, queue,
                                          fingerprint, (edit['publication'],) if edit else (), quality=quality)
             if stamps != versions() or marker.exists() or pending(scope):
@@ -234,22 +234,20 @@ def reconcile(scope, account, year, approve=None, *, candidate=None, decision=No
                 row = next((r for r in group['rows'] if r['publication'] == target), None)
                 if not row:
                     raise ValueError('Preview changed')
-                if not row.get('edit_token'):
-                    from src.historical_review import correction_error
-                    block = row.get('block') or row.get('detail') or row.get('reason') or 'Protected decision'
+                published = metadata(*rows[target])
+                if (inputs[-1][0] != edit['revision'] or published.receipt_number != edit['current']
+                        or row.get('sha') and row['sha'] != edit['sha']):
+                    raise ValueError('Preview changed')
+                block = row.get('block')
+                if row.get('reason') == 'cross_account_review':
+                    block = 'Cross-account review'
+                if block or not row.get('edit_token'):
+                    block = block or row.get('detail') or row.get('reason') or 'Protected decision'
                     if preview and row.get('sha') == edit['sha']:
                         return dict(suggestion=row.get('suggestion'), warning=correction_error(ValueError(block)))
                     raise ValueError(block)
-                published = metadata(*rows[target])
-                if (row.get('sha') != edit['sha']
-                        or inputs[-1][0] != edit['revision'] or published.receipt_number != edit['current']):
-                    raise ValueError('Preview changed')
                 if preview:
-                    result = {k: row.get(k) for k in ('edit_token', 'suggestion', 'detail', 'token')}
-                    if row.get('reason') == 'cross_account_review':
-                        from src.historical_review import correction_error
-                        result['warning'] = correction_error(ValueError('Cross-account review'))
-                    return result
+                    return {k: row.get(k) for k in ('edit_token', 'suggestion', 'detail', 'token')}
                 value = edit['value']
                 if not (row.get('token') and historical == [row['token']] and value == row['number']):
                     if historical != [row['edit_token']]:
@@ -274,10 +272,12 @@ def reconcile(scope, account, year, approve=None, *, candidate=None, decision=No
                 group, offers = inspect_book(scope, account, year, wb, entries, rows, state, queue,
                                              fingerprint, tuple(pair))
                 if set(offers.values()) != {(key, number) for key in pair}:
-                    if candidate == handle:
-                        raise ValueError('Cross-account review' if any(
-                            r.get('reason') == 'cross_account_review' for r in group['rows']) else 'Preview changed')
-                    continue
+                    for row in group['rows']:
+                        if row.get('reason') == 'cross_account_review':
+                            raise ValueError('Cross-account review')
+                        if row.get('block'):
+                            raise ValueError(row['block'])
+                    raise ValueError('Protected decision')
             candidates.append(dict(token=handle, rows=[describe(k) for k in pair], hashes=hashes))
             if number:
                 candidates[-1]['number'] = number

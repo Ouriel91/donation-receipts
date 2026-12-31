@@ -114,7 +114,8 @@ function numberButton(r){
  const actions=[]
  if(r.duplicateReview&&!missing)
   actions.push('<button class="link" data-duplicate-review="'+esc(r.id)+'">בדיקת כפילות</button>')
- if(missing||$('issue').value==='manualNumber')
+ const single=r.sources.length===1&&/^[a-f0-9]{64}$/.test(r.sources[0][2])
+ if(missing||(single&&$('issue').value==='manualNumber'))
   actions.push('<button class="link" data-number="'+esc(r.id)+'">'+(missing?'השלמת מספר':'תיקון מספר')+'</button>')
  return actions.join('<br>')
 }
@@ -122,12 +123,13 @@ async function numberDialog(row){
  const request={id:row.id,revision:state.revision,year:+$('year').value}
  const p=await api('number-preview',request)
  const [account,focus]=row.sources[0]
- if(request.year!==+$('year').value||request.revision!==state.revision||page!=='home')return
+ if(request.year!==+$('year').value||page!=='home')return
+ if(request.revision!==state.revision)throw Error('התצוגה התיישנה. רעננו ופתחו את הקבלה מחדש.')
  const dialog=document.createElement('dialog')
  dialog.innerHTML='<div class="stack"><h2>תיקון מספר קבלה</h2>מספר נוכחי • '+identifierText(row.receipt||'חסר')+
   btn('numberPdf','פתיחת ה־PDF המקורי')+'<p>חילוץ מהמקור • '+identifierText(p.suggestion||'אין הצעה חד־משמעית')+
   (p.token?' • אומת מול פרטי התרומה':'')+'</p>'+
-  (p.detail?'<p>'+esc(numberNotes[p.detail]||p.detail)+'</p>':'')+
+  (p.detail?'<p>'+esc(numberNotes[p.detail]||'נדרש אימות המקור')+'</p>':'')+
   (p.warning?'<p role="alert">'+esc(p.warning)+'</p>':'')+
   (p.edit_token?field('מספר לפי המקור','<input dir="ltr" maxlength="64" id="numberValue">')+
    '<p>שינוי ידני יירשם כהחלטת משתמש. איחוד כפילויות דורש אישור נפרד.</p>':'')+
@@ -157,7 +159,7 @@ async function numberDialog(row){
   }finally{lock(false)}
   await refresh()
   message('המספר נשמר')
-  if(page==='home'&&request.year===+displayedYear&&state.rows.some(r=>r.duplicateReview&&r.sources[0][0]===account&&r.sources[0][1]===focus))
+  if(page==='home'&&request.year===+displayedYear&&state.rows?.some(r=>r.duplicateReview&&r.sources[0][0]===account&&r.sources[0][1]===focus))
    await previewDuplicates(account,focus,true)
  })
 }
