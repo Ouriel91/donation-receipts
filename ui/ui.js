@@ -777,7 +777,7 @@ async function previewDuplicates(account,focus,afterSave=false,publishedPair=nul
  const year=+$('year').value
  lock(true)
  try{
-  const request={account,year,focus}
+  const request={account,year,focus,candidateOnly:!!focus}
   let plan=await api('duplicate-preview',request)
   if(plan.candidates?.length||!plan.removed){
    for(const pair of plan.candidates||[]){

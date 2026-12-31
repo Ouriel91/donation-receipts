@@ -198,7 +198,7 @@ def check_report_access(scope, year, path, *, allow_missing=False):
 
 
 def reconcile(scope, account, year, approve=None, *, candidate=None, decision=None,
-              historical=None, edit=None, focus=None, quality=False, proposed=None):
+              historical=None, edit=None, focus=None, quality=False, proposed=None, candidate_only=False):
     preview = historical == []
     if account != 'manual':
         account = identifier(account)
@@ -325,6 +325,10 @@ def reconcile(scope, account, year, approve=None, *, candidate=None, decision=No
             if candidate == handle:
                 correction = number
                 selected = pair
+        if candidate_only and candidates and focus is not None and candidate is None and decision is None and approve is None:
+            # A comparison of the selected PDFs needs no account-wide archive
+            # preflight until the owner chooses an action.
+            return dict(removed=0, candidates=candidates)
         if candidate is not None or decision is not None:
             if not selected or decision not in (('fill', 'fill-archive', 'fill-distinct', 'distinct') if correction else ('distinct', 'duplicate')):
                 raise ValueError('Preview changed')

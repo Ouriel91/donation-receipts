@@ -381,6 +381,11 @@ REVIEWED_SYNTHETIC_SOURCES.setdefault('ui/src/sync_state.py', set()).add('623305
 REVIEWED_SYNTHETIC_SOURCES.setdefault('ui/src/sync_workbook.py', set()).add('a8231782d39821c368d6f7a3c88d82b51b76c22868b4d550df5788dca13dc657')
 REVIEWED_SYNTHETIC_SOURCES.setdefault('ui/ui.js', set()).add('69f5e4660a6f4f8eabb178df5859b97604ae8f589bab03287eb1203fad0c0d1a')
 REVIEWED_SYNTHETIC_SOURCES.setdefault('ui/web_ui.py', set()).add('f110724f32f7e55ff83011673bb0085928ad96f7a051b7d61ffa935e5deae66f')
+REVIEWED_SYNTHETIC_SOURCES.setdefault('ui/web_ui.py', set()).add('0b17933511669f89084a0a5af58b97cab42b1e15d61aee57d57ef4e7783dc89c')
+REVIEWED_SYNTHETIC_SOURCES.setdefault('ui/src/delta_reconcile.py', set()).add('eff276f171c1741aa69efa17319c22de4aed8b1bd644eebd88e3dc7f695e5c95')
+REVIEWED_SYNTHETIC_SOURCES.setdefault('ui/web_ui.py', set()).add('86410cd0a3760bfd9eefa78a2b886a6b6ae66da13bb5cd4178e645b3fa08c37e')
+REVIEWED_SYNTHETIC_SOURCES.setdefault('ui/ui.js', set()).add('67f1923d9f394f0fee098fe9fee67f16c5d4010403ac25662c2147b78db03cc4')
+REVIEWED_SYNTHETIC_SOURCES.setdefault('ui-tests/test_final_receipt_stabilization.py', set()).add('dc2b4b4774e676a7b9080860fba44f92e754c76c02a6ce06241546a333b9fb44')
 
 
 

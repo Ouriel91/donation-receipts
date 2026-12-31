@@ -740,7 +740,8 @@ def snapshot(year, review_paths=None, *, published_only=False):
                     if uid in seen or not sources[uid]:
                         raise Notice('מזהה תרומה חסר או כפול. בדקו את הדוח המאוחד')
                     seen.add(uid)
-                    core = _identity(row_metadata(ws, n))
+                    current_meta = row_metadata(ws, n)
+                    core = _identity(current_meta)
                     source = sources[uid]
                     account, _, hashes = source[0]
                     review_account = (account if len(source) == 1 and account in [*people, 'manual']
@@ -798,7 +799,6 @@ def snapshot(year, review_paths=None, *, published_only=False):
                         months[month-1] += money
                         if eligible:
                             approved += Decimal(str(money))
-                    current_meta = row_metadata(ws, n)
                     manual_fields = set()
                     reporting_corrections = []
                     for a, _, hashes in sources[uid]:
@@ -1565,7 +1565,7 @@ def dispatch(action, data):
                     # publication must be resolved with explicit pair consent.
                     if proposal['possibleDuplicates'] and set(proposal['changed']) == {'receipt_number'} and proposal['targetYear'] == year:
                         number = proposal['changed']['receipt_number']
-                        pairs = reconcile(scope, account, year, focus=publication_id, proposed=number).get('candidates', []) if number else []
+                        pairs = reconcile(scope, account, year, focus=publication_id, proposed=number, candidate_only=True).get('candidates', []) if number else []
                         matching = [pair for pair in pairs if pair.get('number') == proposal['changed']['receipt_number']]
                         if matching:
                             if action == 'receipt-edit-save':
@@ -1612,7 +1612,7 @@ def dispatch(action, data):
             try:
                 return reconcile(scope, account, year_of(data), approval,
                                  candidate=data.get('candidate'), decision=data.get('decision'),
-                                 focus=data.get('focus'), proposed=data.get('proposed'))
+                                 focus=data.get('focus'), proposed=data.get('proposed'), candidate_only=data.get('candidateOnly') is True)
             except Exception as exc:
                 raise correction_notice(exc) from None
         if action == 'finding':

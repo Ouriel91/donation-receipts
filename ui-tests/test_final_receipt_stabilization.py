@@ -75,6 +75,8 @@ def test_asymmetric_source_pair(scope, monkeypatch, decision):
     req = dict(account='box', year=2023, focus=selected['sources'][0][1])
     plan = web_ui.dispatch('duplicate-preview', req)
     pair, = plan.get('candidates', [])
+    focused = web_ui.dispatch('duplicate-preview', dict(req, candidateOnly=True))
+    assert focused['removed'] == 0 and focused['candidates'] == [pair]
     assert pair['number'] == '73105'
     assert len(pair['hashes']) == 2
     alerts = [r for r in view['review'] if r[1] == 'possible_duplicate']
