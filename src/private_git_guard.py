@@ -303,6 +303,17 @@ REVIEWED_SYNTHETIC_SOURCES.setdefault('ui/ui.js', set()).add('ebb7f9a1275ca1d447
 REVIEWED_SYNTHETIC_SOURCES.setdefault('ui/web_ui.py', set()).add('eb7e96ae2c9e3a7c4427a3f3e9d6614b9369a31206ed4c83ff119bd30661b352')
 REVIEWED_SYNTHETIC_SOURCES.setdefault('ui-tests/test_delta_reissue_product.py', set()).add('eec4d20d002c1e133cbc1e074fecf9b0354be1c4e85c1cf741ce5e2d3ce5967c')
 
+# Reviewed product source and synthetic stabilization tests.
+REVIEWED_SYNTHETIC_SOURCES.setdefault('ui-tests/browser.cjs', set()).add('2c141acf1e4434c29781467bcd487dff31744804ad9d4b6397d49b7224b099bb')
+REVIEWED_SYNTHETIC_SOURCES.setdefault('ui-tests/test_abbreviated_receipt.py', set()).add('efe8475fe3183c29290e47c25dfdbe2b2a640e24f515f93f31f0a687fb6110de')
+REVIEWED_SYNTHETIC_SOURCES.setdefault('ui-tests/test_delta_reissue_product.py', set()).add('98631438d581798506d09443d39af6c649c9c654c6fade056a583a5a463585ab')
+REVIEWED_SYNTHETIC_SOURCES.setdefault('ui/src/delta_reconcile.py', set()).add('ce6eda1f80a415b10dd3db7e4b516e324d6f7b78b5d5256133b8d96fdd30982c')
+REVIEWED_SYNTHETIC_SOURCES.setdefault('ui/src/historical_review.py', set()).add('d78e3f54cacf6844f7bd4df96e084a5e5a3146d5da8c37b682f6179906a5a296')
+REVIEWED_SYNTHETIC_SOURCES.setdefault('ui/src/receipt_metadata_extractor.py', set()).add('e70e63434f251b38c6f308b55c7af2b6fe44f712efdb64e31fb442f2c40d7e9e')
+REVIEWED_SYNTHETIC_SOURCES.setdefault('ui/src/receipt_summary.py', set()).add('e0f1ee8207c51e1fa6d767d828f55b53f42fa0a3488c16dd9e7c90387771dd71')
+REVIEWED_SYNTHETIC_SOURCES.setdefault('ui/ui.js', set()).add('26ca093898c24d07b490001ac1e1bbf1fd4b5618bc47be527456572c0bf379a8')
+REVIEWED_SYNTHETIC_SOURCES.setdefault('ui/web_ui.py', set()).add('7a31cf2566b988178c4628106874d65a29d568f7fb10fb3ac6b5124d119cd768')
+
 def _marker(text):
     key = '["\\\']?(?:' + '|'.join(sorted(PRIVATE_KEYS)) + ')["\\\']?'
     pattern = '(?<![A-Za-z0-9_-])' + key + '\\s*(?::|=|>)' + '|<' + key + '(?=\\s|/|>)' + '|^[ \\t]*\\[\\[?\\s*' + key + '(?=\\s*[\\].])' + '|^[ \\t]*' + key + '\\s*\\.[\\w.-]+\\s*='

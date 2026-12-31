@@ -738,6 +738,7 @@ _PREFIX = rf"(?:{_ABBR}\s*{_QUOTE}\s*|{_QUOTE}{_ABBR}\s+){_RECEIPT_WORD}"
 _SUFFIX = rf"{_RECEIPT_WORD}(?:\s*{_QUOTE}\s*{_ABBR}|\s+{_ABBR}{_QUOTE})"
 _SHORT_ID = r"([0-9]{1,8})"
 _ABBREVIATED_DONATION = tuple(re.compile(pattern) for pattern in (
+    rf"{_SHORT_ID}\s*:\s*{_DONATION_WORD}\s*[-–—]\s*(?:{_PREFIX}|{_SUFFIX})",
     rf"{_DONATION_WORD}\s*[-–—]\s*{_PREFIX}\s*:\s*{_SHORT_ID}",
     rf"{_SHORT_ID}\s*:\s*(?:{_SUFFIX}|{_PREFIX})\s*[-–—]\s*{_DONATION_WORD}",
     rf"{_DONATION_WORD}\s*[-–—]\s*:\s*{_SUFFIX}\s*{_SHORT_ID}",

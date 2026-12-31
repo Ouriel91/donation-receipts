@@ -130,7 +130,26 @@ def _review_pairs(wb, rows, entries, state, queue, base, year, fingerprint):
         yield token, pair, hashes, number
 
 
-def reconcile(scope, account, year, approve=None, *, candidate=None, decision=None, historical=None):
+def validate_edit(scope, account, year, published, value):
+    import re
+    from src.receipt_metadata_extractor import _valid_receipt_number
+    from src.combined_report import _read
+    from src.product import _accounts
+    from src.receipt_deduplication import _identity, _possibly_same
+
+    excluded = {published.registration_number, published.tax_report_number, published.donor_id}
+    if (not isinstance(value, str) or not 1 <= len(value) <= 64 or value == published.receipt_number
+            or not re.fullmatch(r'[A-Za-z0-9]+(?:[-/_.][A-Za-z0-9]+)*', value)
+            or not _valid_receipt_number(value, excluded)):
+        raise ValueError('Invalid receipt number')
+    published.receipt_number = value
+    for other in [*_accounts(scope), 'manual']:
+        if other != account and any(_possibly_same(_identity(published), _identity(row.meta))
+                                    for row in _read(scope, other, year)[0] if not row.distinct):
+            raise ValueError('Cross-account review')
+
+
+def reconcile(scope, account, year, approve=None, *, candidate=None, decision=None, historical=None, edit=None):
     preview = historical == []
     if account != 'manual' or historical is None:
         account = identifier(account)
@@ -185,9 +204,23 @@ def reconcile(scope, account, year, approve=None, *, candidate=None, decision=No
                     or (_state(queue_path) if account == 'manual' else read_state(queue_path, account)) != queue):
                 raise ValueError('Preview changed')
             from src.historical_review import inspect_book
-            group, offers = inspect_book(scope, account, year, wb, entries, rows, state, queue, fingerprint)
+            target = edit['publication'] if edit else None
+            group, offers = inspect_book(scope, account, year, wb, entries, rows, state, queue, fingerprint, target)
             if stamps != versions() or marker.exists() or pending(scope):
                 raise ValueError('Preview changed')
+            if edit:
+                row, = [r for r in group['rows'] if r['publication'] == target]
+                published = metadata(*rows[target])
+                if (not row.get('edit_token') or row.get('sha') != edit['sha']
+                        or inputs[-1][0] != edit['revision'] or published.receipt_number != edit['current']):
+                    raise ValueError('Preview changed')
+                if preview:
+                    return {k: row.get(k) for k in ('edit_token', 'suggestion', 'reason', 'detail', 'token')}
+                if historical != [row['edit_token']]:
+                    raise ValueError('Preview changed')
+                value = edit['value']
+                validate_edit(scope, account, year, published, value)
+                offers = {row['edit_token']: (target, value)}
             if preview:
                 return group
             if not historical or len(set(historical)) != len(historical) or not set(historical) <= offers.keys():
@@ -266,6 +299,8 @@ def reconcile(scope, account, year, approve=None, *, candidate=None, decision=No
             from datetime import datetime, timezone
             record = dict(action=decision, pair=candidate, publications=selected,
                           reviewed_at=datetime.now(timezone.utc).isoformat())
+            if edit:
+                record.update(origin='manual_entry', before=edit['current'], after=edit['value'])
             for key in retained:
                 for sha in entries[key]['documents']:
                     for catalog in (state, queue):
@@ -291,8 +326,11 @@ def reconcile(scope, account, year, approve=None, *, candidate=None, decision=No
         backup = _snapshot(scope, [path, catalog_path, queue_path, combined, legacy,
                                    scope.runtime / 'product-run-state.json',
                                    scope.runtime / f'combined-{year}-intent.json'], token)
-        if historical is not None and stamps != versions():
-            raise ValueError('Preview changed')
+        if historical is not None:
+            from src.sync_state import document_paths
+            if stamps != versions() or any(len(document_paths(scope.receipts, account, state,
+                                                               entries[k]['documents'])) != 1 for k in selected):
+                raise ValueError('Preview changed')
         new_bytes(marker, json.dumps({'snapshot': backup}).encode())
         replace_verified(path, before, wb, backup_dir=scope.runtime / 'report-backups' / account / str(year))
         atomic_json(catalog_path, state)

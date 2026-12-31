@@ -97,19 +97,84 @@ function gettingStarted(){
  <li><b>מכינים תיק</b><p>לחצו על ״הכנת תיק להגשה״, בדקו למי שייכת כל קבלה והסירו סימון מקבלות שאינן מיועדות להגשה. לחצו על ״יצירת תיק חדש״ ואז על ״פתיחת התיקייה״. דוח Excel כולל את כל השנה. רק קובצי ה־PDF שבתיקיית ״להגשה״ נבחרו. אל תצרפו קבצים מתיקיית ״לבירור בלבד״. כל תיק נשמר בתיקיית שנת המס עם תאריך ושעה. ב״דוחות וייצוא״ תמצאו את ״היסטוריית הגשות״ לכל השנים.</p>${shot('submit','בחירת קבלות להגשה')}</li>
  </ol>`+(state.setup?'':btn('connect','מעבר לחשבונות Gmail','accounts',true)))
 }
+const qualityLabels={registration_problem:'מספר עמותה חסר או לא תקין',organization_conflict:'סתירה בזיהוי עמותה',unidentified_organization:'עמותה לא מזוהה',
+ queue_mismatch:'התור אינו תואם לדוח',ownership_mismatch:'שיוך מקור לא חד־משמעי',source_path_or_hash:'קובץ חסר, שונה או משויך לכמה נתיבים',
+ actionable:'קבלות ייחודיות לתיקון',duplicate_groups:'קבוצות כפילות לבדיקה',duplicate_rows:'שורות בקבוצות כפילות',
+ identifier_conflict:'מספר שונה מהמקור',ambiguous_or_conflicting:'מספר סותר או לא חד־משמעי',unreadable_pdf:'המסמך אינו קריא',
+ no_explicit_number:'אין מספר מפורש במקור',multiple_amounts:'כמה סכומים במסמך',catalog_mismatch:'אי התאמה לקטלוג',
+ source_identity_mismatch:'פרטי התרומה אינם תואמים למקור',additional_evidence_mismatch:'נדרש אימות פרטים נוספים'}
+async function loadQuality(){
+ const groups=await api('quality')
+ if(groups.some(g=>g.counts.incomplete))message('חלק מהדוחות לא נבדקו. התוצאות חלקיות',true)
+ const findings=new Map()
+ for(const g of groups)for(const r of g.rows)findings.set(JSON.stringify([g.account,r.publication]),r)
+ for(const r of state.rows)r.issues=r.sources.map(([a,p])=>findings.get(JSON.stringify([a,p]))).filter(Boolean)
+}
+function orgIssue(r){
+ return ['invalid','unidentified'].includes(r.eligibility)||r.org==='ללא שם'||
+  r.issues?.some(x=>x.issues.some(k=>k!=='missing_source'))
+}
+function matchesIssue(r){
+ switch($('issue').value){
+  case 'missing':return !r.receipt.trim()
+  case 'org':return orgIssue(r)
+  case 'action':return r.issues?.some(x=>x.actionable)
+  case 'pdf':return r.issues?.some(x=>x.issues.includes('missing_source'))
+  case 'duplicate':return r.issues?.some(x=>x.duplicate)
+  default:return true
+ }
+}
+function numberButton(r){
+ if(r.sources.length!==1||!r.sources[0][2]||r.sources[0][2].includes(','))return '<small>מקורות מרובים • בדיקה נפרדת</small>'
+ return '<button class="link" data-number="'+esc(r.id)+'">'+(r.receipt?'תיקון מספר':'השלמת מספר')+'</button>'
+}
+async function numberDialog(row){
+ const request={id:row.id,revision:state.revision,year:+$('year').value}
+ const p=await api('number-preview',request)
+ const dialog=document.createElement('dialog')
+ dialog.innerHTML='<div class="stack"><h2>תיקון מספר קבלה</h2>מספר נוכחי • '+identifierText(row.receipt||'חסר')+
+  btn('numberPdf','פתיחת ה־PDF המקורי')+'<p>חילוץ מהמקור • '+identifierText(p.suggestion||'אין הצעה חד־משמעית')+
+  (p.token?' • אומת מול פרטי התרומה':' • נדרש אימות ידני')+'</p>'+
+  (p.detail?esc(qualityLabels[p.detail]||p.detail):'')+
+  field('מספר לפי המקור','<input dir="ltr" maxlength="64" id="numberValue">')+
+  '<p>שינוי ידני יירשם כהחלטת משתמש. איחוד כפילויות דורש אישור נפרד.</p>'+
+  btn('numberSave','אישור ושמירה','check',true)+btn('numberCancel','ביטול')+'</div>'
+ document.body.append(dialog);dialog.showModal();dialog.onclose=()=>dialog.remove()
+ $('numberValue').value=p.suggestion||row.receipt
+ click('numberPdf',()=>openPdf({id:row.id}))
+ click('numberCancel',()=>dialog.close())
+ click('numberSave',async()=>{
+  const value=$('numberValue').value.trim()
+  const verified=p.token&&value===p.suggestion
+  if(!value||value===row.receipt){
+   $('numberValue').setCustomValidity('הזינו מספר חדש לפי המקור')
+   $('numberValue').reportValidity()
+   $('numberValue').oninput=()=>$('numberValue').setCustomValidity('')
+   return
+  }
+  if(!confirm((verified?'אישור חילוץ מהמקור':'אישור הזנה ידנית')+' • '+value+'?'))return
+  dialog.close();lock(true)
+  try{
+   if(verified)await api('history-fill',{year:request.year,account:row.sources[0][0],tokens:[p.token]})
+   else await api('number-save',{...request,token:p.edit_token,value})
+  }finally{lock(false)}
+  await refresh();message('המספר נשמר. בדיקת כפילויות זמינה בדוחות וייצוא')
+ })
+}
 function receiptList(){
  return card('<div class="line"><h2>קבלות לפי מקור</h2><span class="tag" id="found"></span></div><div class="actions">'+
+ field('בדיקת קבלות','<select id="issue"><option value="">הכול</option><option value="missing">מספר קבלה חסר</option><option value="org">בעיית עמותה</option><option value="action">דורש תיקון</option><option value="pdf">מקור חסר או לא מאומת</option><option value="duplicate">חשד לכפילות</option></select>')+
  field('חיפוש','<input id="query" placeholder="עמותה, מספר או תאריך">')+
  field('סעיף 46','<select id="approval"><option value="">הכול</option><option value="yes">מאושר</option><option value="no">לבירור</option></select>')+
  (state.creditInfo.year>=2026?field('דיווח דיגיטלי','<select id="digitalFilter"><option value="">הכול</option><option value="number">זוהה מספר דיווח</option><option value="attention">נדרש אימות</option><option value="confirmed">אומת באזור האישי</option></select>'):'')+
  field('מיון','<select id="sort"><option value="date">החדשות תחילה</option><option value="amount">סכום גבוה תחילה</option><option value="org">שם העמותה</option></select>')+'</div><div class="scroll" id="receipts"></div>')
 }
 function draw(){
- const rows=filtered().filter(matchesFinding).filter(r=>[r.org,r.number,r.receipt,r.tax,...r.sources.map(x=>accountLabel(x[0])),r.day,r.money].join(' ').toLowerCase().includes($('query').value.trim().toLowerCase())&&(!$('approval').value||r.eligible===($('approval').value==='yes')))
+ const rows=filtered().filter(matchesIssue).filter(matchesFinding).filter(r=>[r.org,r.number,r.receipt,r.tax,...r.sources.map(x=>accountLabel(x[0])),r.day,r.money].join(' ').toLowerCase().includes($('query').value.trim().toLowerCase())&&(!$('approval').value||r.eligible===($('approval').value==='yes')))
  rows.sort((a,b)=>$('sort').value==='org'?a.org.localeCompare(b.org,'he'):$('sort').value==='amount'?b.money-a.money:b.iso.localeCompare(a.iso))
  $('found').textContent=rows.length+' קבלות'
  $('receipts').innerHTML=table(['עמותה ומספר','קבלה','תאריך','סכום','תיבת מקור או העלאה','סעיף 46',...(state.creditInfo.year>=2026?['דיווח דיגיטלי']:[]),'מקור ותיקון'],rows.map(r=>[
- '<b>'+esc(r.org)+'</b><br><small>'+identifierText(r.number)+'</small>',identifierText(r.receipt),identifierText(r.day),identifierText(price(r.money)),r.sources.map(x=>display(x[0])).join(', ')+(r.sources.some(x=>x[0]==='manual')?'<br><small>תורם: '+esc(r.donor||'לא ידוע')+'</small>':''),
+ '<b>'+esc(r.org)+'</b>'+(orgIssue(r)?' • לבדיקה':'')+'<br><small>'+identifierText(r.number)+'</small>',identifierText(r.receipt)+'<br>'+numberButton(r),identifierText(r.day),identifierText(price(r.money)),r.sources.map(x=>display(x[0])).join(', ')+(r.sources.some(x=>x[0]==='manual')?'<br><small>תורם: '+esc(r.donor||'לא ידוע')+'</small>':''),
  '<span class="pill '+(r.eligible?'yes':'')+'">'+esc(eligibilityLabel(r))+'</span>'+eligibilityAction(r)+proofs(r.proof),...(state.creditInfo.year>=2026?[findingCell(r)]:[]),
  pdfButton(r.id)+issuerButtons(r)]),'אין קבלות תואמות')
  if(running)lock(busy)
@@ -120,7 +185,7 @@ function eligibilityLabel(row){
   approved:row.eligible?'אישור המכסה את התרומה':'יש ראיית אישור • נדרש אימות הדוח',denied:'שלילה מפורשת לתאריך התרומה'})[row.eligibility]||row.status
 }
 function issuerButtons(row){
- if(!['invalid','unidentified'].includes(row.eligibility))return ''
+ if(!orgIssue(row)||row.sources.length!==1||!row.sources[0][2]||row.sources[0][2].includes(','))return ''
  return row.sources.map(([a,p,h])=>h.split(',').map(sha=>'<button class="link" data-sha="'+esc(sha)+'" data-account="'+esc(a)+'">בדיקת מספר • '+display(a)+'</button>').join('')).join('')
 }
 function eligibilityAction(row){
@@ -250,6 +315,13 @@ function bindTools(){
  for(const kind of ['receipts','reports','exports'])click('open'+kind,()=>api('folder',{kind}))
  if($('query')){
   for(const id of ['query','sort','approval'])$(id).oninput=draw
+  $('issue').onchange=guard(async()=>{
+   if(['action','pdf','duplicate','org'].includes($('issue').value)){
+    lock(true)
+    try{await loadQuality()}finally{lock(false)}
+   }
+   draw()
+  })
   if($('digitalFilter')){
    $('digitalFilter').oninput=draw
    click('attention',()=>{$('query').value='';$('approval').value='';$('digitalFilter').value='attention';draw();$('digitalFilter').scrollIntoView({block:'center'})})
@@ -323,6 +395,7 @@ function bindTools(){
  $('content').onclick=guard(async e=>{
   const d=e.target.closest('button')?.dataset
   if(!d||busy||(running&&!d.pdf))return
+  if(d.number)return numberDialog(state.rows.find(r=>r.id===d.number))
   if(d.finding){
    const row=state.rows.find(r=>r.id===d.finding),box=e.target.closest('.finding')
    if(confirm('לשמור את מצב הדיווח לפי הבדיקה באזור האישי?')){
@@ -674,14 +747,14 @@ async function historicalReview(){
  let groups
  lock(true)
  try{groups=await api('history-preview')}finally{lock(false)}
- const labels={active:'קבלות פעילות',missing:'מספר חסר',recoverable:'ניתן להשלמה',ambiguous:'מספרים סותרים',
-  cross_account_review:'התאמה אפשרית בחשבון אחר',inconsistent:'אין אימות מלא',protected:'ערך מוגן',unresolved:'לא נפתרו',missing_source:'מקור לא מאומת',
+ const labels={...qualityLabels,active:'קבלות פעילות',missing:'מספר חסר',recoverable:'ניתן להשלמה',ambiguous:'מספרים סותרים',
+  cross_account_review:'התאמה אפשרית בחשבון אחר',inconsistent:'אין אימות מלא',protected:'ערך מוגן',unresolved:'נדרשת בדיקה ידנית',missing_source:'מקור לא מאומת',
   organization_review:'לבדיקת עמותה',missing_registration:'מספר עמותה חסר',invalid_registration:'מספר עמותה לא תקין',
   unlisted:'לא נמצא במאגר',registry_unavailable:'מאגר לא זמין',missing_name:'שם חסר',name_mismatch:'שם שונה מהמאגר',
   identity_conflict:'אי התאמה למקור',pdf_registration:'מספר במסמך',issuer_unverified:'העמותה לא אומתה במסמך',issuer_proposal:'הצעת תיקון עמותה',
   section46_review:'סעיף 46 ללא אישור מוצג',incomplete:'הבדיקה לא הושלמה'}
  const dialog=document.createElement('dialog')
- dialog.innerHTML='<h2>השלמת מספרי קבלה חסרים</h2><p>בדיקה מקומית של כל השנים. בחרו חשבון ושנה לבדיקת המקורות.</p>'+
+ dialog.innerHTML='<h2>השלמת מספרי קבלה חסרים</h2><p>הסעיפים חופפים. כל קבלה נספרת פעם אחת לתיקון בחשבון המקור. סעיף 46 מוצג בנפרד ואינו מעיד על תקלה. בחרו חשבון ושנה לבדיקת המקורות.</p>'+
   btn('closeHistoryReview','סגירה')+table(['שנה','חשבון','תוצאות','פרטים'],groups.map((g,i)=>[
    g.year,display(g.account),Object.entries(g.counts).map(([k,v])=>esc(labels[k]||k)+' '+v).join(' · '),
    btn('showHistory'+i,'הצגה')]),'אין דוחות')+'<div id="historyDetails"></div>'
@@ -694,7 +767,7 @@ async function historicalReview(){
   area.innerHTML='<h3>'+display(account)+' • '+year+'</h3>'+table(['בחירה','שורה','עמותה','תאריך','סכום','הצעה','בדיקה','מקור'],
    rows.map((r,i)=>[r.token?'<input type="checkbox" aria-label="בחירת שורה '+r.row+'" value="'+esc(r.token)+'">':'',
     esc(r.sheet)+' '+r.row,esc(r.org),identifierText(r.date),esc(r.amount),identifierText(r.number),
-    [r.reason,...r.issues].filter(Boolean).map(k=>esc(labels[k]||k)).join(' · ')+(r.review_issuer?btn('orgHistory'+i,'בדיקת עמותה '+esc(r.issuer||'')):''),
+    [r.reason,r.detail,r.identifier_conflict&&'identifier_conflict',r.duplicate&&'duplicate_rows',...r.issues].filter(Boolean).map(k=>esc(labels[k]||k)).join(' · ')+(r.review_issuer?btn('orgHistory'+i,'בדיקת עמותה '+esc(r.issuer||'')):''),
     r.sha?btn('pdfHistory'+i,'PDF'):'']),'אין פריטים לבדיקה')+
    '<p>ההשלמה אינה מאחדת תרומות. לאחר השמירה יש לבדוק כפילויות בנפרד.</p>'+(rows.some(r=>r.token)?btn('applyHistory','אישור השלמת המספרים שנבחרו'):'')
   rows.forEach(({sha,issuer},i)=>{
@@ -862,16 +935,18 @@ function lock(v){
 
 let displayedYear
 async function refresh(){
+ updateYears()
  lock(true)
  try{
   const fresh=await api('view')
   const filters=page==='home'&&displayedYear===$('year').value
-    ?['query','approval','digitalFilter','sort'].map(id=>[id,$(id)?.value]):[]
+    ?['query','approval','digitalFilter','sort','issue'].map(id=>[id,$(id)?.value]):[]
   if(fresh.registryFailure){state=fresh;render();return}
   if(!state||state.registryFailure)page=fresh.setup?'guide':(!fresh.accounts.length&&!fresh.files.length?'accounts':'home')
   state=fresh;displayedYear=$('year').value;render()
   if(filters.length&&$('receipts')){
    for(const [id,value] of filters)if($(id)&&value!==undefined)$(id).value=value
+   if(['action','pdf','duplicate','org'].includes($('issue').value))await loadQuality()
    draw()
   }
   if(state.warning)message(state.warning,true)
@@ -939,8 +1014,13 @@ async function poll(){
   if(serial===pollSeq&&sessionStorage.getItem('local'))timer=setTimeout(poll,running?1000:3500)
  }
 }
-const current=new Date().getFullYear()
-for(let y=current;y>=1900;y--)$('year').add(new Option(y,y))
+function updateYears(){
+ const current=Number(new Intl.DateTimeFormat('en',{year:'numeric',timeZone:'Asia/Jerusalem'}).format(new Date()))
+ const top=Number($('year').options[0]?.value||1899)
+ for(let y=top+1;y<=current;y++)$('year').add(new Option(y,y),0)
+ if(top===1899)$('year').value=String(current)
+}
+updateYears()
 $('logo').innerHTML='<img src="/icon.svg" width="32" alt="">';$('export').innerHTML=icon('report')+' הכנת תיק להגשה'
 click('export',()=>go('submit'));$('year').onchange=guard(async()=>{
  const oldSource=source,oldPackage=lastPackage,oldReview=reviewSource

@@ -5,6 +5,7 @@ import json
 import pytest
 
 from test_review_phase3 import scope, seed
+from tests.test_sync import env
 from src import automation as daily, product
 from src.private_runtime import atomic_json, file_lock, operational_lock
 from src.sync_state import SyncError
@@ -245,3 +246,36 @@ def test_potential_failure_preserves_completed_scan(scheduled,monkeypatch):
     assert calls==['box','second']
     run = daily.history(scheduled)
     assert run['status']=='partial' and run['stages'][2]['status']=='retryable'
+
+
+@pytest.mark.parametrize('old', [2026, 2028])
+def test_jerusalem_rollover(env, monkeypatch, old):
+    from zoneinfo import ZoneInfo
+    from tests.test_delta_sync import run, messages, state, report
+    from src import delta_sync
+    zone = ZoneInfo('Asia/Jerusalem')
+    before = datetime(old, 12, 31, 23, 59, tzinfo=zone)
+    after = before + timedelta(minutes=2)
+    new = after.year
+    status = dict(time='09:00')
+    previous = dict(start=before.replace(tzinfo=None).isoformat(), status='success')
+    assert daily.due(status, previous, after.replace(tzinfo=None)) is None
+    assert daily.due(status, previous, after.replace(tzinfo=None, hour=9)) == (f'{new}-01-01T09:00:00', 1)
+    assert ui.approved_credit(new, 500) is None
+    messages(env, [('pending', '1001', f'31/12/{old}')])
+    with monkeypatch.context() as interrupted:
+        def fail(*args, **kwargs):
+            raise OSError('interrupted write')
+        interrupted.setattr(delta_sync, 'replace_verified', fail)
+        with pytest.raises(OSError):
+            run(env, interrupted, now=before, year=None)
+    assert next(iter(state(env)['documents'].values()))['stage'] in ('validated','enriched')
+    plan = run(env, monkeypatch, now=after, year=None, plan=True)
+    assert plan['authorized_years'] == [old, new]
+    assert not report(env[0], new).exists()
+    messages(env, [('late', '1002', f'30/12/{old}'), ('new', '1003', f'01/01/{new}')])
+    first = after.replace(hour=9)
+    assert run(env, monkeypatch, now=first, year=None)['published'] == 3
+    assert all(report(env[0], year).exists() for year in (old, new))
+    assert run(env, monkeypatch, now=first+timedelta(days=1), year=None)['published'] == 0
+    assert datetime.fromisoformat(state(env)['checkpoint']) >= first

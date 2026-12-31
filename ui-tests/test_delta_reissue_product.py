@@ -218,6 +218,10 @@ def test_audit_across_sources_and_years(scope, monkeypatch, capsys):
     assert set(years) == {2023, 2024}
     assert years[2023]['MANUAL'] == years[2023]['ACCOUNT_ROWS'] == 1
     assert years[2023]['CROSS_CONSOLIDATED'] == 1
+    combined = web_ui.snapshot(2023)
+    with pytest.raises(web_ui.Notice):
+        web_ui.dispatch('number-preview', dict(year=2023, id=combined['rows'][0]['id'],
+                                               revision=combined['revision']))
     for counts in years.values():
         assert counts['UI_ROWS'] == counts['COMBINED_ROWS'] == 1
         assert counts['UI_MISMATCH'] == counts['SOURCE_MISMATCH'] == 0
@@ -257,7 +261,7 @@ def test_lone_role_requires_complementary_reporting(tax):
     assert _reissue_name_check([[Path('123O.pdf')], [Path('plain.pdf')]], records) == 'RESERVED_OC'
 
 
-@pytest.mark.parametrize('case', ['same', 'different', 'distinct', 'duplicate', 'fill', 'history', 'standalone'])
+@pytest.mark.parametrize('case', ['same', 'different', 'distinct', 'duplicate', 'fill', 'history', 'standalone', 'row'])
 def test_installed_patterns(env, monkeypatch, case):
     import web_ui
     from src.delta_reconcile import audit
@@ -269,7 +273,7 @@ def test_installed_patterns(env, monkeypatch, case):
     user.configure('primary', 'alpha@example.test')
     provider.account_dir = user.account('primary')
     monkeypatch.setattr(web_ui, 'scope', user)
-    incomplete = case in ('distinct', 'duplicate', 'fill', 'history', 'standalone')
+    incomplete = case in ('distinct', 'duplicate', 'fill', 'history', 'standalone', 'row')
     year, month, positions = (2025, '03', (7, 8)) if incomplete else (2026, '12', (2, 5))
     args = dict(accounts_dir=user.accounts, receipts_dir=user.receipts, reports_dir=user.reports,
                 account='primary', root=user.runtime, public_registry=user.registry, user=user.user,
@@ -301,6 +305,36 @@ def test_installed_patterns(env, monkeypatch, case):
         entries, rows = managed_rows(wb)
         assert sorted(n for ws,n in rows.values() if metadata(ws,n).receipt_number in ('','12345')) == list(positions)
     run_combined(user, year)
+    if case == 'row':
+        for missing, value in [(True, '0017'), (False, 'AB-0018/2')]:
+            view = web_ui.snapshot(year)
+            row = next(r for r in view['rows'] if (not r['receipt']) == missing and r['receipt'] != '0017')
+            request = dict(year=year, id=row['id'], revision=view['revision'])
+            before = path.read_bytes()
+            offer = web_ui.dispatch('number-preview', request)
+            assert before == path.read_bytes()
+            request.update(token=offer['edit_token'])
+            for bad in ('=1+1', ' ', row['receipt']):
+                with pytest.raises(web_ui.Notice):
+                    web_ui.dispatch('number-save', dict(request, value=bad))
+            assert before == path.read_bytes()
+            request.update(value=value)
+            result = web_ui.dispatch('number-save', request)
+            assert not result['removed'] and result['snapshot']
+            with pytest.raises(web_ui.Notice):
+                web_ui.dispatch('number-save', request)
+            refreshed = web_ui.snapshot(year)['rows']
+            assert len(refreshed) == len(view['rows'])
+            assert any(r['receipt'] == value and r['money'] == row['money'] for r in refreshed)
+        for filename in ('sync-primary.json', 'delta-primary.json'):
+            items = json.loads((user.runtime / filename).read_bytes())['documents'].values()
+            assert sum(any(h.get('origin') == 'manual_entry' for h in item.get('review_history', []))
+                       for item in items) == 2
+        delta()
+        publish(**args, year=year, full_report=True)
+        run_combined(user, year)
+        assert {'0017','AB-0018/2'} <= {r['receipt'] for r in web_ui.snapshot(year)['rows']}
+        return
     if case in ('history', 'fill', 'standalone'):
         monkeypatch.setattr(test_sync, 'synthetic_text', lambda raw: plain(raw).replace(
             'קבלה מס \n', "תרומה - מס' קבלה : " + (
@@ -316,6 +350,10 @@ def test_installed_patterns(env, monkeypatch, case):
         before = path.read_bytes()
         group, = web_ui.dispatch('history-preview', request)
         assert group['counts']['recoverable'] == 2
+        assert group['counts']['actionable'] >= 2
+        if case == 'history':
+            assert group['counts']['duplicate_groups'] == 1
+            assert group['counts']['duplicate_rows'] == 2
         assert before == path.read_bytes()
         tokens = [r['token'] for r in group['rows'] if r.get('token')]
         with pytest.raises(web_ui.Notice):
@@ -331,6 +369,11 @@ def test_installed_patterns(env, monkeypatch, case):
                 assert len(rows) == 7
                 assert sorted(metadata(*r).receipt_number for r in rows.values())[:2] == ['0017', '0018']
             return
+        view = web_ui.snapshot(year)
+        selected = next(r for r in view['rows'] if not r['receipt'])
+        offer = web_ui.dispatch('number-preview', dict(year=year, id=selected['id'], revision=view['revision']))
+        assert offer['suggestion'] == '0017' and offer['token'] in tokens
+        tokens.sort(key=lambda t: t != offer['token'])
         web_ui.dispatch('history-fill', dict(request, tokens=tokens[:1]))
         with pytest.raises(web_ui.Notice):
             web_ui.dispatch('history-fill', dict(request, tokens=tokens[1:]))
@@ -404,7 +447,8 @@ def test_distinct_audit_requires_same_review():
     assert not _confirmed_distinct(['a', 'b'], entries, state)
 
 
-def test_manual_history(scope, monkeypatch):
+@pytest.mark.parametrize('human', [False, True])
+def test_manual_history(scope, monkeypatch, human):
     import web_ui
     from src.manual_receipts import run_manual
     from src.receipt_metadata_extractor import ReceiptMetadata
@@ -428,16 +472,22 @@ def test_manual_history(scope, monkeypatch):
     run_combined(scope, 2023)
     number = '0034'
     for engine in ('extract_text_from_pdf', 'extract_text_from_pdf_pymupdf'):
-        monkeypatch.setattr('src.receipt_summary.' + engine, lambda path: 'קבלה מס ' + number)
+        monkeypatch.setattr('src.receipt_summary.' + engine, lambda path: 'קבלה מס 0034')
     req = dict(year=2023, account='manual')
     group, = web_ui.dispatch('history-preview', req)
     assert group['counts'].get('recoverable') == 1, group
     offer, = group['rows']
-    result = web_ui.dispatch('history-fill', dict(req, tokens=[offer['token']]))
+    if human:
+        view = web_ui.snapshot(2023)
+        request = dict(year=2023, id=view['rows'][0]['id'], revision=view['revision'])
+        proposal = web_ui.dispatch('number-preview', request)
+        result = web_ui.dispatch('number-save', dict(request, token=proposal['edit_token'], value='0035'))
+    else:
+        result = web_ui.dispatch('history-fill', dict(req, tokens=[offer['token']]))
     assert not result['removed']
     for name in ('manual-intake.json', 'sync-manual.json'):
         item, = json.loads((scope.runtime / name).read_bytes())['documents'].values()
-        assert item['metadata']['receipt_number'] == number
+        assert item['metadata']['receipt_number'] == ('0035' if human else number)
     assert web_ui.dispatch('history-preview', req)[0]['counts'].get('missing', 0) == 0
 
 

@@ -79,3 +79,52 @@ def test_private_heading_diagnostic(tmp_path):
         assert data['receipt_number'] == '<N1/4>'
     assert not any(value in json.dumps(report, ensure_ascii=False)
                    for value in ('private-example', 'SyntheticPerson', '987654', '0007'))
+
+
+MARCH = ("123456 :   תרומה - מס' קבלה", "123456 :   המורת - סמ' הלבק",
+         "123456 :  מס' קבלה-   תרומה", "123456 :  סמ' הלבק-   המורת")
+
+
+def surrounded(title):
+    return "\n".join(("עמותה לדוגמה", "ע.ר. 580123456", title, "תאריך 15/03/2025",
+                      "ת.ז. 123456789", "סכום התרומה 200.00 ₪", "אישור דיווח: 876543"))
+
+
+@pytest.mark.parametrize('title', MARCH)
+def test_march(title):
+    check(surrounded(title), '123456')
+    check(surrounded(title.replace('123456', '001234')), '001234')
+
+
+def test_march_engines(tmp_path, monkeypatch):
+    from src import receipt_summary as summary
+    from src.sync_workbook import receipt_source_evidence
+    path = tmp_path / 'sample.pdf'
+    path.write_bytes(b'synthetic')
+    for left, right, expected in [(MARCH[0], MARCH[2], '123456'), ('', MARCH[2], '123456'),
+                                  (MARCH[0], '', '123456'), (MARCH[0], MARCH[2].replace('123456','001234'), '')]:
+        monkeypatch.setattr(summary, 'extract_text_from_pdf', lambda p: surrounded(left))
+        monkeypatch.setattr(summary, 'extract_text_from_pdf_pymupdf', lambda p: surrounded(right))
+        meta = summary._extract_row(path, 'primary', None, 2025)
+        assert meta.receipt_number == expected
+        assert receipt_source_evidence(path, meta)['receipt_numbers'] == (
+            [expected] if expected else ['001234', '123456'])
+
+
+@pytest.mark.parametrize('title', MARCH)
+def test_actual_march_pdf(tmp_path, title):
+    from src.receipt_summary import _extract_row
+    from src.sync_workbook import receipt_source_evidence
+    path = tmp_path / 'sample.pdf'
+    with pymupdf.open() as doc:
+        page = doc.new_page()
+        writer = pymupdf.TextWriter(page.rect)
+        for i, line in enumerate(surrounded(title).splitlines()):
+            writer.append((30, 50 + i * 25), line)
+        writer.write_text(page)
+        doc.save(path)
+    for engine in (extract_text_from_pdf_bytes, extract_text_from_pdf_pymupdf_bytes):
+        check(engine(path.read_bytes()), '123456')
+    meta = _extract_row(path, 'primary', None, 2025)
+    assert meta.receipt_number == '123456'
+    assert receipt_source_evidence(path, meta)['receipt_numbers'] == ['123456']

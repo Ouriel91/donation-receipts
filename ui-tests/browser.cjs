@@ -48,8 +48,46 @@ let step='launch'
   const key='0'.repeat(64)
   step='home'
   await p.addInitScript(v=>sessionStorage.setItem('local',v),key)
+  await p.clock.setFixedTime(new Date('2026-12-31T21:59:00Z'))
   await p.goto('http://localhost:9797/')
   await p.waitForSelector('#digitalFilter')
+  step='year rollover and receipt edits'
+  assert.equal(await p.inputValue('#year'),'2026')
+  await p.clock.setFixedTime(new Date('2026-12-31T22:01:00Z'))
+  await p.evaluate(()=>refresh())
+  assert.equal(await p.inputValue('#year'),'2026')
+  assert.equal(await p.locator('#year option').first().getAttribute('value'),'2027')
+  const originalNumber=rows[0].receipt
+  rows[0].receipt=''
+  await p.route('**/quality',r=>r.fulfill({json:[{account:'one',counts:{actionable:1},
+   rows:[{publication:'test',actionable:true,issues:['missing_name','missing_source']}]}]}))
+  await p.route('**/number-preview',r=>r.fulfill({json:{edit_token:'synthetic',suggestion:'0017'}}))
+  await p.route('**/number-save',r=>{
+   const request=r.request().postDataJSON()
+   assert.equal(request.token,'synthetic')
+   rows[0].receipt=request.value
+   return r.fulfill({json:{}})
+  })
+  await p.evaluate(()=>refresh())
+  for(const filter of ['action','org','pdf','missing']){
+   await p.selectOption('#issue',filter)
+   await p.waitForFunction(()=>document.querySelectorAll('[data-number]').length===1)
+   assert.equal(await p.locator('[data-number]').first().getAttribute('data-number'),'1')
+  }
+  await p.click('[data-number]')
+  assert.equal(await p.inputValue('#numberValue'),'0017')
+  await p.click('#numberCancel')
+  assert.equal(rows[0].receipt,'')
+  await p.click('[data-number]')
+  await p.fill('#numberValue','0009')
+  cancel=false
+  await p.click('#numberSave')
+  await p.waitForFunction(()=>document.querySelectorAll('[data-number]').length===0)
+  assert.equal(rows[0].receipt,'0009')
+  cancel=true
+  rows[0].receipt=originalNumber
+  await p.selectOption('#issue','')
+  await p.evaluate(()=>refresh())
   assert(await p.evaluate(()=>document.documentElement.dir==='rtl'&&document.documentElement.scrollWidth<=innerWidth+2))
   {
    assert.deepEqual(await p.locator('#nav button').evaluateAll(bs=>bs.map(b=>b.id.slice(2))),['guide','accounts','home','scan','review','upload','automation','report','submit'])

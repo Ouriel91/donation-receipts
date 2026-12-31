@@ -269,7 +269,10 @@ def _extract_row(
 ) -> ReceiptMetadata:
     evidence_path = pdf_path if source_name is None else pdf_path.with_name(source_name)
     try:
-        raw_text = extract_text_from_pdf(pdf_path)
+        try:
+            raw_text = extract_text_from_pdf(pdf_path)
+        except PdfExtractionError:
+            raw_text = ""
         reader_text = raw_text
         normalized = normalize_hebrew_text(raw_text)
         meta = _best_metadata(evidence_path, raw_text, normalized)
@@ -279,6 +282,8 @@ def _extract_row(
             raw_mupdf = extract_text_from_pdf_pymupdf(pdf_path)
         except Exception:
             raw_mupdf = ""
+        if not raw_text and not raw_mupdf:
+            raise PdfExtractionError("No readable receipt text")
         if raw_mupdf:
             norm_mupdf = normalize_hebrew_text(raw_mupdf)
             meta_mupdf = _best_metadata(evidence_path, raw_mupdf, norm_mupdf)

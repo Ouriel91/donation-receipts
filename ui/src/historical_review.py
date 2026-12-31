@@ -14,7 +14,7 @@ from src.sync_workbook import COLUMN_HEADERS_HE, INDEX, metadata, receipt_source
 from src.user_scope import annual_report
 
 
-def installation(scope):
+def installation(scope, selected_year=None):
     from src.product import _accounts, _known_years
     from src.delta_reconcile import reconcile
     accounts = _accounts(scope)
@@ -35,6 +35,8 @@ def installation(scope):
             years.add(int(parts[1]))
     groups = []
     for year in sorted(years):
+        if selected_year is not None and year != selected_year:
+            continue
         for account in [*accounts, 'manual']:
             try:
                 if not annual_report(scope.reports, account, year).is_file():
@@ -47,7 +49,7 @@ def installation(scope):
     return groups
 
 
-def _protected(entry, ws, n, item, queued, account):
+def _protected(entry, ws, n, item, queued, account, current=""):
     if (item.get('publication_pending') or not entry.get('owned_source_fields') or not isinstance(entry.get('managed'), dict)
             or any(entry.get(k) for k in ('historical_review', 'historical_manual_conflicts',
                                           'identifier_approvals', 'reviewed_oc_pair', 'historical_publication_ids'))
@@ -59,7 +61,7 @@ def _protected(entry, ws, n, item, queued, account):
                                          'identifier_approval_history', 'review_history'))
                 or source.get('donation_amount_override') is not None
                 or source.get('donation_date_override') is not None
-                or (source.get('metadata') or {}).get('receipt_number')):
+                or source and ((source.get('metadata') or {}).get('receipt_number') or '') != current):
             return True
     cols = _report_field_columns(ws)
     for field in ('registration_number','receipt_number','receipt_date','amount','tax_report_number','donor_id'):
@@ -69,14 +71,16 @@ def _protected(entry, ws, n, item, queued, account):
         if (cell.comment or cell.data_type in ('f','b','e')
                 or not cell.value and entry['managed'].get(COLUMN_HEADERS_HE[field])):
             return True
-    return ws.cell(n, cols['receipt_number']).value not in (None, '')
+    if current and str(entry['managed'].get(COLUMN_HEADERS_HE['receipt_number'], current)) != current:
+        return True
+    return str(ws.cell(n, cols['receipt_number']).value or '') != current
 
 
 def _inspect(scope, account, year, state, queue, entry, key, owners, ws, n, cache):
     meta = metadata(ws, n)
     reg, _, date, amount = core = _identity(meta)
     issues = []
-    result = dict(sheet=ws.title, row=n, issues=issues, org=meta.organization_name,
+    result = dict(publication=key, sheet=ws.title, row=n, issues=issues, org=meta.organization_name,
                   date=meta.receipt_date, amount=meta.amount)
     if reg and not reg.isascii():
         reg = None
@@ -98,9 +102,11 @@ def _inspect(scope, account, year, state, queue, entry, key, owners, ws, n, cach
         item = state['documents'].get(sha, {})
         queued = queue['documents'].get(sha)
         if owners[sha] != 1 or item.get('logical_id') != key or not item.get('metadata'):
+            result['detail'] = 'ownership_mismatch'
             continue
         paths = document_paths(scope.receipts, account, state, [sha])
         if len(paths) != 1 or paths[0].suffix.lower() != '.pdf':
+            result['detail'] = 'source_path_or_hash'
             continue
         path = paths[0]
         if account == 'manual':
@@ -110,7 +116,9 @@ def _inspect(scope, account, year, state, queue, entry, key, owners, ws, n, cach
             fresh = _extract_row(path, account, None, year, source_name='sample.pdf')
             error = None
         proof = receipt_source_evidence(path, fresh)
-        if proof['sha256'] != sha:
+        if (proof['sha256'] != sha or 'לא ניתן לקרוא את הקובץ' in fresh.notes
+                or error in ('invalid_pdf', 'unsupported_document', 'annual_reference_document')):
+            result['detail'] = 'unreadable_pdf'
             continue
         evidence.append((fresh, proof, effective_metadata(item), error))
         if not fresh.registration_number and not fresh.organization_name:
@@ -119,9 +127,19 @@ def _inspect(scope, account, year, state, queue, entry, key, owners, ws, n, cach
             issues.append('identity_conflict' if reg else 'pdf_registration')
         if len(docs) == 1:
             result['sha'] = sha
-            protected = (_protected(entry, ws, n, item, queued, account)
+            if queued and (queued.get('logical_id') not in (None, key)
+                           or queued.get('metadata') and _identity(effective_metadata(queued)) != core):
+                result['detail'] = 'queue_mismatch'
+            elif _identity(effective_metadata(item)) != core:
+                result['detail'] = 'catalog_mismatch'
+            protected = (_protected(entry, ws, n, item, queued, account, meta.receipt_number)
                          or bool(queued and queued.get('logical_id') not in (None, key))
                          or bool(queued and queued.get('metadata') and _identity(effective_metadata(queued)) != core))
+            if (not protected and _identity(effective_metadata(item)) == core and date and date.year == year
+                    and amount and not proof['multiple_amounts'] and len(proof['receipt_numbers']) <= 1
+                    and error != 'ambiguous_receipt_identity'
+                    and IDENTIFIER_REVIEW_NOTES['receipt_number'] not in fresh.notes):
+                result['editable'] = True
             if (not reg and cache._registry and meta.receipt_number and
                     'registration_number' not in item.get('verified_identifier_updates', {})):
                 selected = _identity(fresh)[0]
@@ -132,9 +150,13 @@ def _inspect(scope, account, year, state, queue, entry, key, owners, ws, n, cach
                 result['review_issuer'] = True
     if not docs or len(evidence) != len(docs):
         issues.append('missing_source')
+    numbers = {v for _, proof, _, _ in evidence for v in proof['receipt_numbers']}
+    if len(numbers) == 1 and len(evidence) == 1 and evidence[0][0].receipt_number in numbers:
+        result['suggestion'] = next(iter(numbers))
+    if meta.receipt_number.strip() and numbers and numbers != {meta.receipt_number.strip()}:
+        result['identifier_conflict'] = True
     if not meta.receipt_number.strip():
         reason = 'inconsistent'
-        numbers = {v for _, proof, _, _ in evidence for v in proof['receipt_numbers']}
         if protected and docs:
             reason = 'protected'
         elif len(numbers) > 1 or any(error == 'ambiguous_receipt_identity' or
@@ -153,11 +175,38 @@ def _inspect(scope, account, year, state, queue, entry, key, owners, ws, n, cach
                     and 'תאריך מתוך שם הקובץ' not in fresh.notes):
                 reason = 'recoverable'
                 result['number'] = number
+        if reason == 'inconsistent':
+            result.setdefault('detail', 'missing_source' if not evidence else
+                              'no_explicit_number' if not numbers else
+                              'multiple_amounts' if proof['multiple_amounts'] else
+                              'catalog_mismatch' if _identity(saved) != core else
+                              'source_identity_mismatch' if _identity(fresh) != (reg, number, date, amount)
+                              else 'additional_evidence_mismatch')
         result['reason'] = reason
     return result
 
 
-def inspect_book(scope, account, year, wb, entries, rows, state, queue, fingerprint):
+def duplicate_keys(active, coords, excluded, entries, state, counts):
+    from pathlib import Path
+    from src.delta_reconcile import _confirmed_distinct
+    from src.receipt_deduplication import consolidate_receipts
+    positions = [coord for coord in active if coords.get(coord) not in excluded]
+    records = [(Path(str(i)), metadata(*active[c])) for i, c in enumerate(positions)]
+    groups = {}
+    for i, donation in enumerate(consolidate_receipts(records)):
+        group = donation.suspected_group or ('matched', i)
+        groups.setdefault(group, []).extend(positions[int(p.name)] for p in donation.sources)
+    affected = set()
+    for members in groups.values():
+        if len(members) > 1 and not _confirmed_distinct([coords.get(c) for c in members], entries, state):
+            counts['duplicate_groups'] += 1
+            affected.update(members)
+    if affected:
+        counts['duplicate_rows'] = len(affected)
+    return affected
+
+
+def inspect_book(scope, account, year, wb, entries, rows, state, queue, fingerprint, target=None):
     from src.manual_exclusion import excluded_publications
     cache = OrganizationCache(scope.registry)
     owners = Counter(sha for entry in entries.values() for sha in entry['documents'])
@@ -170,13 +219,16 @@ def inspect_book(scope, account, year, wb, entries, rows, state, queue, fingerpr
                and (account == 'manual' or wb[INDEX]['D1'].value == 'Full report layout v1'))
     reserved = {pair[role] for pair in state.get('reviewed_oc_pairs', {}).values()
                 for role in ('original', 'copy')}
+    duplicates = set() if target else duplicate_keys(active, coords, excluded, entries, state, counts)
     other_rows = None
     for coord, (ws, n) in active.items():
         key = coords.get(coord)
-        if key in excluded:
+        if key in excluded or (target and key != target):
             continue
         counts['active'] += 1
         result = _inspect(scope, account, year, state, queue, entries.get(key, {}), key, owners, ws, n, cache)
+        if result.pop('editable', False) and managed and key not in reserved:
+            result['edit_token'] = digest(json.dumps([fingerprint, key, result], sort_keys=True).encode())
         reason = result.get('reason')
         if reason:
             counts['missing'] += 1
@@ -211,6 +263,24 @@ def inspect_book(scope, account, year, wb, entries, rows, state, queue, fingerpr
                 counts['organization_review'] += 1
         if result.get('issuer'):
             counts['issuer_proposal'] += 1
-        if reason or result['issues']:
+        if result.get('detail') and result['detail'] != 'missing_source':
+            counts[result['detail']] += 1
+        if coord in duplicates:
+            result['duplicate'] = True
+        if result.get('identifier_conflict'):
+            counts['identifier_conflict'] += 1
+        if {'missing_registration','invalid_registration'} & set(result['issues']):
+            counts['registration_problem'] += 1
+        if {'missing_name','missing_registration','invalid_registration','unlisted'} & set(result['issues']):
+            counts['unidentified_organization'] += 1
+        if {'identity_conflict','name_mismatch'} & set(result['issues']):
+            counts['organization_conflict'] += 1
+        if result.get('identifier_conflict') or reason == 'ambiguous':
+            counts['ambiguous_or_conflicting'] += 1
+        result['actionable'] = bool(reason or result.get('duplicate') or result.get('identifier_conflict')
+                                    or set(result['issues']) - {'registry_unavailable', 'issuer_unverified'})
+        if result['actionable']:
+            counts['actionable'] += 1
+        if result['actionable'] or result['issues'] or (target and key == target):
             details.append(result)
     return dict(account=account, year=year, counts=dict(counts), rows=details), offers

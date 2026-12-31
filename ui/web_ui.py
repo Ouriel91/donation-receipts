@@ -1468,6 +1468,36 @@ def dispatch(action, data):
             except Exception:
                 raise Notice('לא ניתן ליצור תיקייה פרטית בנתיב הזה. בדקו הרשאות ובחרו שם חדש')
             return {}
+        if action == 'quality':
+            from src.historical_review import installation
+            return installation(scope, year_of(data))
+        if action in ('number-preview', 'number-save'):
+            from src.delta_reconcile import reconcile
+            year = year_of(data)
+            check_publication(year, data.get('revision'))
+            view = snapshot(year)
+            matches = [r for r in view['rows'] if r['id'] == data.get('id')]
+            if len(matches) != 1 or len(matches[0]['sources']) != 1:
+                raise Notice('לא ניתן לערוך קבלה מאוחדת או לא מזוהה')
+            row = matches[0]
+            account, publication_id, sha = row['sources'][0]
+            if not re.fullmatch('[a-f0-9]{64}', sha) or account not in [*accounts(), 'manual']:
+                raise Notice('נדרש מקור יחיד ומאומת')
+            edit = dict(publication=publication_id, sha=sha, current=row['receipt'],
+                        revision=data['revision'], value=data.get('value'))
+            try:
+                return reconcile(scope, account, year, edit=edit,
+                                 historical=[] if action == 'number-preview' else [data.get('token')])
+            except Exception as exc:
+                if (scope.runtime / 'delta-repair-pending.json').exists():
+                    raise Notice('התיקון נקטע. יש לשחזר את הגיבוי המלא לפני המשך העבודה.') from None
+                if str(exc) == 'Cross-account review':
+                    raise Notice('חשד לכפילות בין חשבונות. בדקו את המקורות בנפרד.') from None
+                if str(exc) == 'Invalid receipt number':
+                    raise Notice('נדרש מספר קבלה חדש ותקין כפי שמופיע במקור') from None
+                raise Notice('המקור חסר, מוגן או השתנה. סגרו את Excel ובדקו את המקור מחדש.') from None
+            finally:
+                invalidate_views()
         if action in ('history-preview', 'history-fill'):
             from src.historical_review import installation
             from src.delta_reconcile import reconcile
