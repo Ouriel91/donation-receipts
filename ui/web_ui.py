@@ -592,6 +592,7 @@ def snapshot(year, review_paths=None):
     total = approved = Decimal(0)
     seen = set()
     warning = None
+    trusted = False
     revision = updated = potential_version = None
     runs = read_run_state(scope.runtime)
     def pending(account, reason, ref, path=None, sha=None, editable=False):
@@ -789,7 +790,7 @@ def snapshot(year, review_paths=None):
         estimate.update(reporting.summary(rows))
     if warning or not revision:
         estimate['estimate'] = None
-    return dict(sourceCoverage=coverage, publicationPending=bool(waiting),registry=registry_info, storageWarning=scope.project == ROOT and location.legacy_risk(),
+    return dict(publicationTrusted=trusted, sourceCoverage=coverage, publicationPending=bool(waiting),registry=registry_info, storageWarning=scope.project == ROOT and location.legacy_risk(),
                 workspace=household(),accounts=list(people),people=people, files=list(paths),
                 fileDates={a:datetime.fromtimestamp(p.stat().st_mtime).strftime('%d/%m/%Y %H:%M') for a,p in paths.items()},
                 months=months, total=float(total),
@@ -1434,6 +1435,13 @@ def read_only(action, data):
         return raw
 
 
+def correction_notice(exc):
+    from src.historical_review import correction_error
+    if (scope.runtime / 'delta-repair-pending.json').exists():
+        exc = ValueError('Repair pending')
+    return Notice(correction_error(exc))
+
+
 def dispatch(action, data):
     global ticket, scope
     if action == 'status':
@@ -1496,13 +1504,7 @@ def dispatch(action, data):
                 return reconcile(scope, account, year, edit=edit,
                                  historical=[] if action == 'number-preview' else [data.get('token')])
             except Exception as exc:
-                if (scope.runtime / 'delta-repair-pending.json').exists():
-                    raise Notice('התיקון נקטע. יש לשחזר את הגיבוי המלא לפני המשך העבודה.') from None
-                if str(exc) == 'Cross-account review':
-                    raise Notice('חשד לכפילות בין חשבונות. בדקו את המקורות בנפרד.') from None
-                if str(exc) == 'Invalid receipt number':
-                    raise Notice('נדרש מספר קבלה חדש ותקין כפי שמופיע במקור') from None
-                raise Notice('המקור חסר, מוגן או השתנה. סגרו את Excel ובדקו את המקור מחדש.') from None
+                raise correction_notice(exc) from None
             finally:
                 invalidate_views()
         if action in ('history-preview', 'history-fill'):
@@ -1517,13 +1519,7 @@ def dispatch(action, data):
             try:
                 return reconcile(scope, data['account'], year_of(data), historical=tokens)
             except Exception as exc:
-                if (scope.runtime / 'delta-repair-pending.json').exists():
-                    raise Notice('התיקון נקטע. יש לשחזר את הגיבוי המלא לפני המשך העבודה.') from None
-                if str(exc) == 'Preview changed':
-                    raise Notice('הנתונים השתנו. פתחו תצוגה מקדימה חדשה.') from None
-                if str(exc) == 'Resolve pending decisions first':
-                    raise Notice('השלימו תחילה את הבדיקות הממתינות.') from None
-                raise Notice('לא ניתן לאמת את הבחירה. סגרו את Excel ובדקו שוב את הנתונים.') from None
+                raise correction_notice(exc) from None
             finally:
                 invalidate_views()
         if action in ('duplicate-preview', 'duplicate-approve'):
@@ -1538,20 +1534,10 @@ def dispatch(action, data):
                     raise Notice('נדרשת תצוגה מקדימה חדשה')
             try:
                 return reconcile(scope, account, year_of(data), approval,
-                                 candidate=data.get('candidate'), decision=data.get('decision'))
+                                 candidate=data.get('candidate'), decision=data.get('decision'),
+                                 focus=data.get('focus'))
             except Exception as exc:
-                if (scope.runtime / 'delta-repair-pending.json').exists():
-                    raise Notice('התיקון נקטע. יש לשחזר את הגיבוי המלא לפני המשך העבודה.') from None
-                if isinstance(exc, ValueError):
-                    messages = {
-                        'Preview changed': 'הנתונים השתנו. בדקו שוב את התצוגה המקדימה.',
-                        'Complete pending review and close Excel first': 'סגרו את Excel והשלימו בדיקות ממתינות.',
-                        'Account workbook missing': 'דוח החשבון חסר.',
-                        'Resolve pending decisions first': 'השלימו החלטות ממתינות במרכז הבדיקה.',
-                        'Donation year mismatch': 'שנת התרומה אינה תואמת לדוח.',
-                    }
-                    raise Notice(messages.get(str(exc), 'לא ניתן לאמת את השורות. בדקו את המקורות והחלטות הבדיקה.')) from None
-                raise
+                raise correction_notice(exc) from None
             finally:
                 if approval:
                     invalidate_views()

@@ -324,6 +324,15 @@ REVIEWED_SYNTHETIC_SOURCES.setdefault('ui/ui.js', set()).add('cdcf085d5c2d469ab2
 
 REVIEWED_SYNTHETIC_SOURCES.setdefault('ui/web_ui.py', set()).add('d5aa318a3acd5e3d1d7a92fe02edb1872ff5ecd3260a72dedaa6a3a94cee0473')
 
+# Receipt correction UX and synthetic March workflow.
+REVIEWED_SYNTHETIC_SOURCES.setdefault('ui-tests/browser.cjs', set()).add('a6786f95b0b25314f4254cf5e3ca4000abc44be53198fdf4344589268a7eb26b')
+REVIEWED_SYNTHETIC_SOURCES.setdefault('ui-tests/test_delta_reissue_product.py', set()).add('45ee23697e4186610362b05f896a313a92e7c1e408e1ee5be3e13ca5b3f9ef92')
+REVIEWED_SYNTHETIC_SOURCES.setdefault('ui/src/delta_reconcile.py', set()).add('0ea38d62a18ae6eb9d3400f6faad2529e2cdfe1e780fa453c46a30f0706b0faa')
+REVIEWED_SYNTHETIC_SOURCES.setdefault('ui/src/historical_review.py', set()).add('335ef56638367728c0b9b7454ac6775408afa7731d3d418fb1ebc81531da9139')
+REVIEWED_SYNTHETIC_SOURCES.setdefault('ui/src/sync_workbook.py', set()).add('f5d123ac3442a33f515967289a58144ae0c9c6eb26d0f56b4f3e5fe2c6fe62e7')
+REVIEWED_SYNTHETIC_SOURCES.setdefault('ui/ui.js', set()).add('30f41294c9544c67e0ea758c35a593db6a76c1129ed09ea2baea241526e5db44')
+REVIEWED_SYNTHETIC_SOURCES.setdefault('ui/web_ui.py', set()).add('277eaf5b2c4e4275cfd1448d070735d63f707c43de9586bcb11efe6706500849')
+
 def _marker(text):
     key = '["\\\']?(?:' + '|'.join(sorted(PRIVATE_KEYS)) + ')["\\\']?'
     pattern = '(?<![A-Za-z0-9_-])' + key + '\\s*(?::|=|>)' + '|<' + key + '(?=\\s|/|>)' + '|^[ \\t]*\\[\\[?\\s*' + key + '(?=\\s*[\\].])' + '|^[ \\t]*' + key + '\\s*\\.[\\w.-]+\\s*='

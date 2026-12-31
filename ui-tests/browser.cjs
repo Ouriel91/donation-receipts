@@ -2,8 +2,9 @@ const path=require('path'),assert=require('assert')
 const {chromium}=require('playwright-core')
 let step='launch'
 ;(async()=>{
- const browser=await chromium.launch({channel:'chrome',headless:true})
+ const browser=await chromium.launch(process.env.CHROME_PATH?{executablePath:process.env.CHROME_PATH}:{channel:'chrome',headless:true})
  try {
+ if(process.argv.includes('--correction'))return await correction(browser)
  for(const width of [1440,390]){
   const p=await browser.newPage({locale:'he-IL',viewport:{width,height:910}})
   p.setDefaultTimeout(18000)
@@ -33,6 +34,7 @@ let step='launch'
     return r.fulfill({json:status})
    }
    if(name==='/status')return r.fulfill({json:automatic?{automatic:true,busy:true,log:[],run:'auto',stages:status.run.stages}:{busy:false,log:[],run:'demo'}})
+   if(name==='/quality')return r.fulfill({json:[]})
    if(name==='/view')return r.fulfill({json:data})
    if(name==='/finding'){
     const t=r.request().postDataJSON()
@@ -58,9 +60,29 @@ let step='launch'
   assert.equal(await p.inputValue('#year'),'2026')
   assert.equal(await p.locator('#year option').first().getAttribute('value'),'2027')
   const originalNumber=rows[0].receipt
+  assert.equal(await p.locator('[data-number]').count(),0)
   rows[0].receipt=''
+  let protectedRow=true,approved=false
+  const pdfs=[]
   await p.route('**/quality',r=>r.fulfill({json:[{account:'one',counts:{actionable:1},
-   rows:[{publication:'test',actionable:true,issues:['missing_name','missing_source']}]}]}))
+   rows:[{publication:'test',actionable:true,issues:['missing_name','missing_source'],
+    duplicate:!!rows[0].receipt&&!approved,edit_token:protectedRow?null:'synthetic',
+    explanation:protectedRow?'המספר מוגן בעקבות החלטה קודמת.':''}]}]}))
+  await p.evaluate(()=>refresh())
+  assert.equal(await p.locator('[data-number]').count(),0)
+  assert.match(await p.innerText('#receipts'),/החלטה קודמת/)
+  protectedRow=false
+  await p.route('**/duplicate-preview',r=>{
+   assert.equal(r.request().postDataJSON().focus,'test')
+   return r.fulfill({json:{removed:1,approval:'preview',archive_to_survivor:[[['March',8],['March',7]]],
+    amounts:[300],comparisons:[{rows:[7,8].map(n=>['March',n,'0009','15/03/2025',300]),hashes:['a','b']}]}})
+  })
+  await p.route('**/pdf',r=>{pdfs.push(r.request().postDataJSON().sha);return r.fulfill({body:'%PDF-synthetic'})})
+  await p.route('**/duplicate-approve',r=>{
+   assert.equal(r.request().postDataJSON().approval,'preview')
+   approved=true
+   return r.fulfill({json:{removed:1,snapshot:'synthetic'}})
+  })
   await p.route('**/number-preview',r=>r.fulfill({json:{edit_token:'synthetic',suggestion:'0017'}}))
   await p.route('**/number-save',r=>{
    const request=r.request().postDataJSON()
@@ -83,7 +105,22 @@ let step='launch'
   cancel=false
   await p.click('#numberSave')
   await p.waitForFunction(()=>document.querySelectorAll('[data-number]').length===0)
+  await p.waitForSelector('dialog [data-source]')
+  assert.match(await p.innerText('dialog'),/יישאר בדוח/)
+  await p.click('dialog button[value=""]')
+  assert(!approved)
   assert.equal(rows[0].receipt,'0009')
+  await p.selectOption('#issue','duplicate')
+  await p.click('[data-duplicate-review]')
+  assert(await p.isDisabled('button[value="archive"]'))
+  for(const i of [0,1])await p.click('[data-source="'+i+'"]')
+  await p.click('button[value="archive"]')
+  await p.waitForFunction(()=>document.querySelector('#issue option[value="duplicate"]').text.endsWith('(0)'))
+  assert(approved)
+  assert.deepEqual(pdfs,['a','b'])
+  assert.equal(await p.locator('[data-duplicate-review]').count(),0)
+  await p.unroute('**/quality')
+  await p.route('**/quality',r=>r.fulfill({json:[]}))
   cancel=true
   rows[0].receipt=originalNumber
   await p.selectOption('#issue','')
@@ -307,3 +344,57 @@ let step='launch'
  }
  }finally{await browser.close()}
 })().catch(e=>{console.log('failed',step,e.stack.slice(0,390));process.exitCode=1})
+
+
+// Playwright drives the actual Python dispatcher through a synthetic pytest fixture.
+async function correction(browser){
+ const replies=require('node:readline').createInterface({input:process.stdin})[Symbol.asyncIterator]()
+ try{
+  const p=await browser.newPage()
+  p.setDefaultTimeout(60000)
+  p.on('dialog',d=>d.accept())
+  p.on('pageerror',err=>{throw err})
+  await p.clock.setFixedTime(new Date('2025-04-01T12:00:00Z'))
+  await p.route('**/*',async route=>{
+   const action=new URL(route.request().url()).pathname.slice(1)
+   if(['','ui.js','icon.svg'].includes(action))
+    return route.fulfill({path:path.join(__dirname,'../ui',action||'ui.html')})
+   if(action==='status')return route.fulfill({json:{busy:false,log:[],run:'test'}})
+   if(action==='pdf')return route.fulfill({body:'%PDF-synthetic'})
+   console.log(JSON.stringify([action,route.request().postDataJSON()]))
+   const reply=await replies.next()
+   await route.fulfill({json:JSON.parse(reply.value)})
+  })
+  await p.goto('http://localhost:9797/#'+'0'.repeat(64))
+  await p.click('[data-number] >> nth=0')
+  await p.click('#numberPair')
+  async function readBoth(){
+   await p.click('[data-source="0"]')
+   await p.click('[data-source="1"]')
+  }
+  await readBoth()
+  await p.click('button[value="fill"]')
+  await p.waitForSelector('button[value="archive"]')
+  await p.click('dialog button[value=""]')
+  assert.equal(await p.locator('[data-number]').count(),0)
+  assert.equal(await p.locator('[data-duplicate-review]').count(),2)
+  for(const n of [2,3]){
+   await p.selectOption('#issue','manualNumber')
+   await p.locator('tr').filter({hasText:'1000'+n}).locator('[data-number]').click()
+   await p.fill('#numberValue','A-10'+n)
+   await p.click('#numberSave')
+   await p.waitForFunction(value=>!busy&&state.rows.some(r=>r.receipt===value),'A-10'+n)
+  }
+  await p.reload()
+  await p.click('[data-duplicate-review] >> nth=0')
+  await readBoth()
+  await p.click('button[value="archive"]')
+  await p.waitForFunction(()=>!busy&&state.rows.length===6)
+  assert.equal(await p.locator('[data-duplicate-review]').count(),0)
+  for(const action of ['delta','full']){
+   await p.evaluate(async action=>{await api(action);await refresh()},action)
+   assert.deepEqual(await p.evaluate(()=>state.rows.map(r=>r.receipt).sort()),
+    ['0017','10004','10005','10006','A-102','A-103'])
+  }
+ }finally{process.stdin.destroy()}
+}

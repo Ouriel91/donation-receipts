@@ -1,3 +1,4 @@
+import os
 import sys
 import pytest
 import hashlib
@@ -67,6 +68,8 @@ def test_product_reissue(env, monkeypatch, repair):
             lock.touch()
             with pytest.raises(ValueError, match='close Excel'):
                 reconcile(user, 'primary', 2026)
+            with pytest.raises(web_ui.Notice, match='Excel'):
+                web_ui.dispatch('duplicate-preview', dict(account='primary', year=2026))
             lock.unlink()
             from src.delta_reconcile import audit
             run_combined(user, 2026)
@@ -261,7 +264,9 @@ def test_lone_role_requires_complementary_reporting(tax):
     assert _reissue_name_check([[Path('123O.pdf')], [Path('plain.pdf')]], records) == 'RESERVED_OC'
 
 
-@pytest.mark.parametrize('case', ['same', 'different', 'distinct', 'duplicate', 'fill', 'history', 'standalone', 'row'])
+@pytest.mark.parametrize('case', ['same', 'different', 'distinct', 'duplicate', 'fill', 'history', 'standalone', 'row',
+                                  pytest.param('browser', marks=pytest.mark.skipif(
+                                      not os.environ.get('RECEIPT_BROWSER'), reason='requires Playwright'))])
 def test_installed_patterns(env, monkeypatch, case):
     import web_ui
     from src.delta_reconcile import audit
@@ -273,7 +278,7 @@ def test_installed_patterns(env, monkeypatch, case):
     user.configure('primary', 'alpha@example.test')
     provider.account_dir = user.account('primary')
     monkeypatch.setattr(web_ui, 'scope', user)
-    incomplete = case in ('distinct', 'duplicate', 'fill', 'history', 'standalone', 'row')
+    incomplete = case in ('browser', 'distinct', 'duplicate', 'fill', 'history', 'standalone', 'row')
     year, month, positions = (2025, '03', (7, 8)) if incomplete else (2026, '12', (2, 5))
     args = dict(accounts_dir=user.accounts, receipts_dir=user.receipts, reports_dir=user.reports,
                 account='primary', root=user.runtime, public_registry=user.registry, user=user.user,
@@ -335,7 +340,7 @@ def test_installed_patterns(env, monkeypatch, case):
         run_combined(user, year)
         assert {'0017','AB-0018/2'} <= {r['receipt'] for r in web_ui.snapshot(year)['rows']}
         return
-    if case in ('history', 'fill', 'standalone'):
+    if case in ('browser', 'history', 'fill', 'standalone'):
         monkeypatch.setattr(test_sync, 'synthetic_text', lambda raw: plain(raw).replace(
             'קבלה מס \n', "תרומה - מס' קבלה : " + (
                 '0018' if case == 'standalone' and raw == originals[1] else '0017') + '\n'))
@@ -346,6 +351,26 @@ def test_installed_patterns(env, monkeypatch, case):
             _, rows = managed_rows(wb)
             assert sum(not metadata(*r).receipt_number for r in rows.values()) == 2
     request = dict(account='primary', year=year)
+    if case == 'browser':
+        import subprocess
+        with subprocess.Popen(['node', str(Path(__file__).with_name('browser.cjs')), '--correction'],
+                              stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True) as browser:
+            for line in browser.stdout:
+                action, payload = json.loads(line)
+                if action in ('delta', 'full'):
+                    if action == 'delta':
+                        delta()
+                    else:
+                        publish(**args, year=year, full_report=True)
+                    run_combined(user, year)
+                    result = {}
+                else:
+                    assert action in {'view', 'quality', 'number-preview', 'history-fill', 'number-save',
+                                      'duplicate-preview', 'duplicate-approve'}
+                    result = web_ui.dispatch(action, payload)
+                print(json.dumps(result), file=browser.stdin, flush=True)
+            assert browser.wait(timeout=10) == 0
+        return
     if case in ('history', 'standalone'):
         before = path.read_bytes()
         group, = web_ui.dispatch('history-preview', request)
@@ -375,7 +400,7 @@ def test_installed_patterns(env, monkeypatch, case):
         assert offer['suggestion'] == '0017' and offer['token'] in tokens
         tokens.sort(key=lambda t: t != offer['token'])
         web_ui.dispatch('history-fill', dict(request, tokens=tokens[:1]))
-        with pytest.raises(web_ui.Notice):
+        with pytest.raises(web_ui.Notice, match='התיישנה'):
             web_ui.dispatch('history-fill', dict(request, tokens=tokens[1:]))
         with closing(load(path)) as wb:
             _, rows = managed_rows(wb)
@@ -386,12 +411,30 @@ def test_installed_patterns(env, monkeypatch, case):
         req = dict(year=year, id=other['id'], revision=view['revision'])
         second = web_ui.dispatch('number-preview', req)
         web_ui.dispatch('number-save', dict(req, token=second['edit_token'], value='0017'))
+        # Leave the March pair pending and correct an unrelated publication.
+        for current, value in [('10002', 'A-102'), ('10003', 'A-103')]:
+            web_ui.invalidate_views()
+            monkeypatch.setattr(web_ui, 'scope', UserScope.open('local', base))
+            view = web_ui.snapshot(year)
+            unrelated = next(r for r in view['rows'] if r['receipt'] == current)
+            edit = dict(year=year, id=unrelated['id'], revision=view['revision'])
+            token = web_ui.dispatch('number-preview', edit)['edit_token']
+            web_ui.dispatch('number-save', dict(edit, token=token, value=value))
+            assert web_ui.dispatch('duplicate-preview', request)['removed'] == 1
+            group, = web_ui.dispatch('quality', dict(year=year))
+            locked = next(r for r in group['rows'] if r['publication'] == unrelated['sources'][0][1])
+            assert 'edit_token' not in locked and 'החלטה קודמת' in locked['explanation']
         from src.sync_state import SyncError
         for refresh in (delta, lambda: publish(**args, year=year, full_report=True)):
             with pytest.raises(SyncError, match='Preview and approve published duplicates'):
                 refresh()
             assert len(web_ui.snapshot(year)['rows']) == 7
+        request['focus'] = other['sources'][0][1]
         plan = web_ui.dispatch('duplicate-preview', request)
+        comparison, = plan['comparisons']
+        assert len(set(comparison['hashes'])) == 2
+        assert all(row[4] == '0017' for row in comparison['rows'])
+        assert web_ui.dispatch('duplicate-preview', dict(request, focus=unrelated['sources'][0][1])) == {'removed': 0}
         assert plan['removed'] == 1
         web_ui.dispatch('duplicate-approve', dict(request, approval=plan['approval']))
         delta()

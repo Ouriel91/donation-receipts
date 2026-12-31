@@ -43,37 +43,71 @@ def installation(scope, selected_year=None):
                     if source_expected(scope, account, year, reports, catalogs[account]):
                         groups.append(dict(account=account, year=year, counts={'incomplete': 1}, rows=[]))
                     continue
-                groups.append(reconcile(scope, account, year, historical=[]))
-            except Exception:
-                groups.append(dict(account=account, year=year, counts={'incomplete': 1}, rows=[]))
+                groups.append(reconcile(scope, account, year, historical=[], quality=selected_year is not None))
+            except Exception as exc:
+                groups.append(dict(account=account, year=year, counts={'incomplete': 1}, rows=[],
+                                   block=correction_error(exc)))
     return groups
 
 
+def correction_error(exc):
+    messages = {
+        'Workbook locked - close Excel': 'סגרו את דוח החשבון ואת הדוח המאוחד ב־Excel ונסו שוב.',
+        'Publication pending': 'פרסום תיקון ממתין. במרכז הבדיקה בחרו ״המשך פרסום מקומי״.',
+        'Repair pending': 'פרסום תיקון נקטע. יש לשחזר את הגיבוי המלא לפי delta-repair-pending.json לפני המשך העבודה.',
+        'Preview changed': 'התצוגה התיישנה. רעננו ופתחו את הקבלה מחדש.',
+        'Workbook changed while opening': 'הדוח השתנה. רעננו את התצוגה.',
+        'invalid_catalog': 'קטלוג המקורות אינו תקין. בדקו את גיבוי הקטלוג.',
+        'invalid_delta_state': 'תור העיבוד אינו תקין. בדקו את גיבוי התור.',
+        'queue_mismatch': 'התור אינו תואם לדוח.',
+        'catalog_mismatch': 'הקטלוג אינו תואם לדוח.',
+        'prior_review': 'המספר מוגן בעקבות החלטה קודמת.',
+        'historical_approval': 'המספר מוגן באישור היסטורי.',
+        'manual_override': 'תיקון סכום או תאריך מוגן.',
+        'protected_cells': 'ערכים מוגנים או שורה שאינה בניהול היישום.',
+        'Protected decision': 'המספר מוגן או שאין אימות מספיק במקור.',
+        'Group review required': 'נדרשת בדיקת קבוצת מקורות בדוחות וייצוא.',
+        'Resolve pending decisions first': 'השלימו החלטות ממתינות במרכז הבדיקה.',
+        'Cross-account review': 'חשד לכפילות בין חשבונות. בדקו את המקורות בנפרד.',
+        'Invalid receipt number': 'נדרש מספר קבלה חדש ותקין כפי שמופיע במקור',
+        'Account workbook missing': 'דוח החשבון חסר.',
+        'Donation year mismatch': 'שנת התרומה אינה תואמת לדוח.',
+    }
+    code = 'Workbook locked - close Excel' if isinstance(exc, PermissionError) else getattr(exc, 'code', str(exc))
+    return messages.get(code, 'לא ניתן לאמת את השורות. בדקו את המקורות והחלטות הבדיקה.')
+
+
 def _protected(entry, ws, n, item, queued, account, current=""):
-    if (item.get('publication_pending') or not entry.get('owned_source_fields') or not isinstance(entry.get('managed'), dict)
-            or any(entry.get(k) for k in ('historical_review', 'historical_manual_conflicts',
-                                          'identifier_approvals', 'reviewed_oc_pair', 'historical_publication_ids'))
-            or account == 'manual' and not queued
+    if (item.get('publication_pending') or account == 'manual' and not queued
             or queued and queued.get('stage') != ('extracted' if account == 'manual' else 'published')):
-        return True
-    for source in (item, queued or {}):
-        if (any(source.get(k) for k in ('review_decision', 'verified_identifier_updates',
-                                         'identifier_approval_history', 'review_history'))
-                or source.get('donation_amount_override') is not None
-                or source.get('donation_date_override') is not None
-                or source and ((source.get('metadata') or {}).get('receipt_number') or '') != current):
-            return True
+        return 'Resolve pending decisions first'
+    if any(entry.get(k) for k in ('historical_review', 'historical_manual_conflicts',
+                                  'identifier_approvals', 'reviewed_oc_pair', 'historical_publication_ids')):
+        return 'historical_approval'
+    if not entry.get('owned_source_fields') or not isinstance(entry.get('managed'), dict):
+        return 'protected_cells'
+    for source, mismatch in ((item, 'catalog_mismatch'), (queued or {}, 'queue_mismatch')):
+        if source.get('donation_amount_override') is not None or source.get('donation_date_override') is not None:
+            return 'manual_override'
+        if source.get('review_decision') or source.get('review_history'):
+            return 'prior_review'
+        if source.get('verified_identifier_updates') or source.get('identifier_approval_history'):
+            return 'historical_approval'
+        if source and ((source.get('metadata') or {}).get('receipt_number') or '') != current:
+            return mismatch
     cols = _report_field_columns(ws)
     for field in ('registration_number','receipt_number','receipt_date','amount','tax_report_number','donor_id'):
         if field not in cols:
-            return True
+            return 'protected_cells'
         cell = ws.cell(n, cols[field])
         if (cell.comment or cell.data_type in ('f','b','e')
                 or not cell.value and entry['managed'].get(COLUMN_HEADERS_HE[field])):
-            return True
+            return 'protected_cells'
     if current and str(entry['managed'].get(COLUMN_HEADERS_HE['receipt_number'], current)) != current:
-        return True
-    return str(ws.cell(n, cols['receipt_number']).value or '') != current
+        return 'protected_cells'
+    if str(ws.cell(n, cols['receipt_number']).value or '') != current:
+        return 'protected_cells'
+    return None
 
 
 def _inspect(scope, account, year, state, queue, entry, key, owners, ws, n, cache):
@@ -132,9 +166,9 @@ def _inspect(scope, account, year, state, queue, entry, key, owners, ws, n, cach
                 result['detail'] = 'queue_mismatch'
             elif _identity(effective_metadata(item)) != core:
                 result['detail'] = 'catalog_mismatch'
-            protected = (_protected(entry, ws, n, item, queued, account, meta.receipt_number)
-                         or bool(queued and queued.get('logical_id') not in (None, key))
-                         or bool(queued and queued.get('metadata') and _identity(effective_metadata(queued)) != core))
+            protected = result.get('detail') or _protected(entry, ws, n, item, queued, account, meta.receipt_number)
+            if protected:
+                result['block'] = protected
             if (not protected and _identity(effective_metadata(item)) == core and date and date.year == year
                     and amount and not proof['multiple_amounts'] and len(proof['receipt_numbers']) <= 1
                     and error != 'ambiguous_receipt_identity'
@@ -153,7 +187,9 @@ def _inspect(scope, account, year, state, queue, entry, key, owners, ws, n, cach
     numbers = {v for _, proof, _, _ in evidence for v in proof['receipt_numbers']}
     if len(numbers) == 1 and len(evidence) == 1 and evidence[0][0].receipt_number in numbers:
         result['suggestion'] = next(iter(numbers))
-    if meta.receipt_number.strip() and numbers and numbers != {meta.receipt_number.strip()}:
+    from src.receipt_metadata_extractor import _valid_receipt_number
+    if meta.receipt_number.strip() and (numbers and numbers != {meta.receipt_number.strip()}
+            or not _valid_receipt_number(meta.receipt_number, {reg, meta.donor_id, meta.tax_report_number})):
         result['identifier_conflict'] = True
     if not meta.receipt_number.strip():
         reason = 'inconsistent'
@@ -206,7 +242,7 @@ def duplicate_keys(active, coords, excluded, entries, state, counts):
     return affected
 
 
-def inspect_book(scope, account, year, wb, entries, rows, state, queue, fingerprint, target=None):
+def inspect_book(scope, account, year, wb, entries, rows, state, queue, fingerprint, target=None, *, quality=False):
     from src.manual_exclusion import excluded_publications
     cache = OrganizationCache(scope.registry)
     owners = Counter(sha for entry in entries.values() for sha in entry['documents'])
@@ -227,6 +263,10 @@ def inspect_book(scope, account, year, wb, entries, rows, state, queue, fingerpr
             continue
         counts['active'] += 1
         result = _inspect(scope, account, year, state, queue, entries.get(key, {}), key, owners, ws, n, cache)
+        if key in reserved:
+            result['block'] = 'historical_approval'
+        elif not managed:
+            result['block'] = 'protected_cells'
         if result.pop('editable', False) and managed and key not in reserved:
             result['edit_token'] = digest(json.dumps([fingerprint, key, result], sort_keys=True).encode())
         reason = result.get('reason')
@@ -281,6 +321,8 @@ def inspect_book(scope, account, year, wb, entries, rows, state, queue, fingerpr
                                     or set(result['issues']) - {'registry_unavailable', 'issuer_unverified'})
         if result['actionable']:
             counts['actionable'] += 1
-        if result['actionable'] or result['issues'] or (target and key == target):
+        if quality and result.get('block'):
+            result['explanation'] = correction_error(ValueError(result['block']))
+        if quality or result['actionable'] or result['issues'] or (target and key == target):
             details.append(result)
     return dict(account=account, year=year, counts=dict(counts), rows=details), offers

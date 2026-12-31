@@ -1010,7 +1010,7 @@ def reviewed_oc_pair(rows, entries, state, receipts_base, original, copied, *, y
             'amount': str(amount.normalize())}
 
 
-def filter_verified_pdf_rows(wb, entries, rows, state, receipts_base, *, year=None, preserve_ids=(), confirmed_pair=None):
+def filter_verified_pdf_rows(wb, entries, rows, state, receipts_base, *, year=None, preserve_ids=(), confirmed_pair=None, focus=None):
     """Retain the first publication for SHA matches and verified O/C pairs.
 
     Retain every excluded row and its manual cells in place using the existing
@@ -1106,7 +1106,7 @@ def filter_verified_pdf_rows(wb, entries, rows, state, receipts_base, *, year=No
         if len(previous) > 1:
             raise SyncError('historical_source_conflict',
                             'Historical row matches multiple active publications')
-        if previous:
+        if previous and (focus is None or focus in previous or focus == key):
             primary=min(previous|{key},key=rank.get)
             for duplicate in sorted((previous|{key})-{primary},key=rank.get):
                 if duplicate not in rows:continue

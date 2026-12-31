@@ -149,7 +149,8 @@ def validate_edit(scope, account, year, published, value):
             raise ValueError('Cross-account review')
 
 
-def reconcile(scope, account, year, approve=None, *, candidate=None, decision=None, historical=None, edit=None):
+def reconcile(scope, account, year, approve=None, *, candidate=None, decision=None,
+              historical=None, edit=None, focus=None, quality=False):
     preview = historical == []
     if account != 'manual' or historical is None:
         account = identifier(account)
@@ -163,9 +164,13 @@ def reconcile(scope, account, year, approve=None, *, candidate=None, decision=No
         marker = safe_path(scope.runtime / 'delta-repair-pending.json')
         combined = annual_report(scope.reports, 'combined', year)
         legacy = safe_path(combined.with_name(f'donation_summary_{year}.xlsx'))
-        if marker.exists() or pending(scope) or any(book.with_name('~$' + name).exists()
+        if marker.exists():
+            raise ValueError('Repair pending')
+        if pending(scope):
+            raise ValueError('Publication pending')
+        if any(book.with_name('~$' + name).exists()
                                  for book in (path, combined, legacy) for name in (book.name, book.name[2:])):
-            raise ValueError('Complete pending review and close Excel first')
+            raise ValueError('Workbook locked - close Excel')
         if not path.is_file():
             raise ValueError('Account workbook missing')
         before = path.read_bytes()
@@ -184,8 +189,16 @@ def reconcile(scope, account, year, approve=None, *, candidate=None, decision=No
         else:
             queue = read_state(queue_path, account)
         entries, rows = managed_rows(wb)
-        original_amounts = {key: metadata(*pair).amount for key, pair in rows.items()}
         previous = {key: (ws.title, row) for key, (ws, row) in rows.items()}
+        if focus is not None and (not isinstance(focus, str) or focus not in rows or historical is not None):
+            raise ValueError('Preview changed')
+
+        def describe(key):
+            meta = metadata(*rows[key])
+            return [*previous[key], meta.organization_name, meta.registration_number,
+                    meta.receipt_number or '—', meta.receipt_date, meta.amount]
+
+        original_amounts = {key: metadata(*pair).amount for key, pair in rows.items()}
         dependencies = [combined, legacy, scope.registry, scope.accounts / account / 'config.json']
         inputs = [digest(before), state, queue, account, year,
                   [digest(file.read_bytes()) if file.exists() else None for file in map(safe_path, dependencies)]]
@@ -205,13 +218,18 @@ def reconcile(scope, account, year, approve=None, *, candidate=None, decision=No
                 raise ValueError('Preview changed')
             from src.historical_review import inspect_book
             target = edit['publication'] if edit else None
-            group, offers = inspect_book(scope, account, year, wb, entries, rows, state, queue, fingerprint, target)
+            group, offers = inspect_book(scope, account, year, wb, entries, rows, state, queue,
+                                         fingerprint, target, quality=quality)
             if stamps != versions() or marker.exists() or pending(scope):
                 raise ValueError('Preview changed')
             if edit:
-                row, = [r for r in group['rows'] if r['publication'] == target]
+                row = next((r for r in group['rows'] if r['publication'] == target), None)
+                if not row:
+                    raise ValueError('Preview changed')
+                if not row.get('edit_token'):
+                    raise ValueError(row.get('block') or row.get('detail') or 'Protected decision')
                 published = metadata(*rows[target])
-                if (not row.get('edit_token') or row.get('sha') != edit['sha']
+                if (row.get('sha') != edit['sha']
                         or inputs[-1][0] != edit['revision'] or published.receipt_number != edit['current']):
                     raise ValueError('Preview changed')
                 if preview:
@@ -231,7 +249,9 @@ def reconcile(scope, account, year, approve=None, *, candidate=None, decision=No
             candidate = digest(json.dumps(historical).encode())
         for handle, pair, hashes, number in (() if historical is not None else
                 _review_pairs(wb, rows, entries, state, queue, base, year, fingerprint)):
-            candidates.append(dict(token=handle, rows=[previous[k] for k in pair], hashes=hashes))
+            if focus is not None and focus not in pair:
+                continue
+            candidates.append(dict(token=handle, rows=[describe(k) for k in pair], hashes=hashes))
             if number:
                 candidates[-1]['number'] = number
             if candidate == handle:
@@ -256,8 +276,10 @@ def reconcile(scope, account, year, approve=None, *, candidate=None, decision=No
                     if source and source.get('metadata'):
                         source['metadata']['receipt_number'] = value
         else:
+            if focus is not None:
+                identities = {k: (describe(k), list(entries[k]['documents'])) for k in rows}
             removed = filter_verified_pdf_rows(wb, entries, rows, state, base, year=year,
-                                               confirmed_pair=selected if decision == 'duplicate' else None)
+                                               confirmed_pair=selected if decision == 'duplicate' else None, focus=focus)
             if selected:
                 if (removed != int(decision == 'duplicate') or selected[0] not in rows
                         or (selected[1] in rows) != (decision == 'distinct')):
@@ -266,12 +288,18 @@ def reconcile(scope, account, year, approve=None, *, candidate=None, decision=No
                 if approve:
                     raise ValueError('Preview changed')
                 return dict(removed=0, candidates=candidates) if candidates else {'removed': 0}
+        comparisons = []
         changes = []
         amounts = []
         retained = set(selected) if decision in ('distinct', 'fill') else set()
         for key, entry in entries.items():
             for old in entry.get('historical_publication_ids', []):
                 if old in previous and old not in rows:
+                    if focus is not None:
+                        pair = [identities[key], identities[old]]
+                        if removed != 1 or any(len(docs) != 1 for _, docs in pair):
+                            raise ValueError('Group review required')
+                        comparisons.append(dict(rows=[r for r, _ in pair], hashes=[docs[0] for _, docs in pair]))
                     changes.append((previous[old], previous[key]))
                     amounts.append(original_amounts[old])
                     retained.add(key)
@@ -289,10 +317,10 @@ def reconcile(scope, account, year, approve=None, *, candidate=None, decision=No
                     if item.get('review_decision') or not valid_stage:
                         raise ValueError('Resolve pending decisions first')
                     item['logical_id'] = key
-        token = digest(json.dumps([fingerprint, changes, entries, candidate, decision], sort_keys=True).encode())
+        token = digest(json.dumps([fingerprint, changes, entries, candidate, decision, focus], sort_keys=True).encode())
         if historical is None and approve is None:
             return {'removed': removed, 'archive_to_survivor': changes, 'approval': token,
-                    'amounts': amounts}
+                    'amounts': amounts, 'comparisons': comparisons}
         if historical is None and approve != token:
             raise ValueError('Preview changed')
         if selected:
