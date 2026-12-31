@@ -325,7 +325,7 @@ def test_installed_patterns(env, monkeypatch, case):
                 web_ui.dispatch('number-save', request)
             refreshed = web_ui.snapshot(year)['rows']
             assert len(refreshed) == len(view['rows'])
-            assert any(r['receipt'] == value and r['money'] == row['money'] for r in refreshed)
+            assert any(r['receipt'] == value and r['manualReceipt'] and r['money'] == row['money'] for r in refreshed)
         for filename in ('sync-primary.json', 'delta-primary.json'):
             items = json.loads((user.runtime / filename).read_bytes())['documents'].values()
             assert sum(any(h.get('origin') == 'manual_entry' for h in item.get('review_history', []))
@@ -381,6 +381,23 @@ def test_installed_patterns(env, monkeypatch, case):
             _, rows = managed_rows(wb)
             assert len(rows) == 7
             assert sorted(metadata(*r).receipt_number for r in rows.values())[:2] == ['', '0017']
+        view = web_ui.snapshot(year)
+        other = next(r for r in view['rows'] if not r['receipt'])
+        req = dict(year=year, id=other['id'], revision=view['revision'])
+        second = web_ui.dispatch('number-preview', req)
+        web_ui.dispatch('number-save', dict(req, token=second['edit_token'], value='0017'))
+        from src.sync_state import SyncError
+        for refresh in (delta, lambda: publish(**args, year=year, full_report=True)):
+            with pytest.raises(SyncError, match='Preview and approve published duplicates'):
+                refresh()
+            assert len(web_ui.snapshot(year)['rows']) == 7
+        plan = web_ui.dispatch('duplicate-preview', request)
+        assert plan['removed'] == 1
+        web_ui.dispatch('duplicate-approve', dict(request, approval=plan['approval']))
+        delta()
+        publish(**args, year=year, full_report=True)
+        run_combined(user, year)
+        assert len(web_ui.snapshot(year)['rows']) == 6
         return
     counts = audit(user, web_ui.snapshot)['years'][year]
     preview = web_ui.dispatch('duplicate-preview', request)

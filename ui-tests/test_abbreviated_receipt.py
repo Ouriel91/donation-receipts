@@ -128,3 +128,20 @@ def test_actual_march_pdf(tmp_path, title):
     meta = _extract_row(path, 'primary', None, 2025)
     assert meta.receipt_number == '123456'
     assert receipt_source_evidence(path, meta)['receipt_numbers'] == ['123456']
+
+
+def test_engine_error_never_authorizes_filename(tmp_path, monkeypatch):
+    from src import receipt_summary as summary
+    from src.sync_workbook import receipt_source_evidence
+    path = tmp_path / 'קבלה מס 987654.pdf'
+    path.write_bytes(b'synthetic')
+
+    def failed(_):
+        raise summary.PdfExtractionError('synthetic')
+
+    monkeypatch.setattr(summary, 'extract_text_from_pdf', failed)
+    for text, expected in [(surrounded(MARCH[2]), '123456'), (surrounded(''), ''), ('', '')]:
+        monkeypatch.setattr(summary, 'extract_text_from_pdf_pymupdf', lambda _: text)
+        meta = summary._extract_row(path, 'primary', None, 2025)
+        assert meta.receipt_number == expected and meta.file_name == path.name
+        assert receipt_source_evidence(path, meta)['receipt_numbers'] == ([expected] if expected else [])

@@ -279,3 +279,40 @@ def test_jerusalem_rollover(env, monkeypatch, old):
     assert all(report(env[0], year).exists() for year in (old, new))
     assert run(env, monkeypatch, now=first+timedelta(days=1), year=None)['published'] == 0
     assert datetime.fromisoformat(state(env)['checkpoint']) >= first
+
+
+def test_new_year_scheduled_product(scheduled, monkeypatch):
+    from datetime import timezone
+    from types import SimpleNamespace
+    from zoneinfo import ZoneInfo
+
+    zone = ZoneInfo('Asia/Jerusalem')
+    first = datetime(2027, 1, 1, 0, 1, tzinfo=zone)
+    cursor = first - timedelta(minutes=2)
+
+    class Clock(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return first.astimezone(tz) if tz else first.replace(tzinfo=None)
+
+    for account in ('box', 'second'):
+        path = scheduled.runtime / f'delta-{account}.json'
+        queue = json.loads(path.read_bytes())
+        queue['checkpoint'] = cursor.isoformat()
+        atomic_json(path, queue)
+    monkeypatch.setattr(daily, 'datetime', Clock)
+    monkeypatch.setattr(daily, 'GmailProvider', lambda path, **kw: SimpleNamespace(account_dir=path, fetch_emails=lambda: []))
+    monkeypatch.setattr(daily, 'run_product', lambda *args, **kw: product.run_product(
+        *args, **kw, now=first.astimezone(timezone.utc)))
+    assert daily.main(daily.binding(scheduled)) == 0
+    record = daily.history(scheduled)
+    assert record['status'] == 'success' and record['finished'] and record['slot'].startswith('2027-01-01')
+    for account in ('box', 'second'):
+        queue = json.loads((scheduled.runtime / f'delta-{account}.json').read_bytes())
+        assert datetime.fromisoformat(queue['checkpoint']) == first
+        assert not annual_report(scheduled.reports, account, first.year).exists()
+    for year in range(2020, 2027):
+        path = annual_report(scheduled.reports, 'manual', year)
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.touch()  # discovery checks presence only
+    assert product._known_years(scheduled, ['box','second']) == list(range(2020, 2027))

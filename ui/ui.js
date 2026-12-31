@@ -111,8 +111,8 @@ async function loadQuality(){
  for(const r of state.rows)r.issues=r.sources.map(([a,p])=>findings.get(JSON.stringify([a,p]))).filter(Boolean)
 }
 function orgIssue(r){
- return ['invalid','unidentified'].includes(r.eligibility)||r.org==='ללא שם'||
-  r.issues?.some(x=>x.issues.some(k=>k!=='missing_source'))
+ if(r.issues)return r.issues.some(x=>x.issues.some(k=>!['missing_source','registry_unavailable','issuer_unverified'].includes(k)))
+ return ['invalid','unidentified'].includes(r.eligibility)||r.org==='ללא שם'
 }
 function matchesIssue(r){
  switch($('issue').value){
@@ -174,7 +174,7 @@ function draw(){
  rows.sort((a,b)=>$('sort').value==='org'?a.org.localeCompare(b.org,'he'):$('sort').value==='amount'?b.money-a.money:b.iso.localeCompare(a.iso))
  $('found').textContent=rows.length+' קבלות'
  $('receipts').innerHTML=table(['עמותה ומספר','קבלה','תאריך','סכום','תיבת מקור או העלאה','סעיף 46',...(state.creditInfo.year>=2026?['דיווח דיגיטלי']:[]),'מקור ותיקון'],rows.map(r=>[
- '<b>'+esc(r.org)+'</b>'+(orgIssue(r)?' • לבדיקה':'')+'<br><small>'+identifierText(r.number)+'</small>',identifierText(r.receipt)+'<br>'+numberButton(r),identifierText(r.day),identifierText(price(r.money)),r.sources.map(x=>display(x[0])).join(', ')+(r.sources.some(x=>x[0]==='manual')?'<br><small>תורם: '+esc(r.donor||'לא ידוע')+'</small>':''),
+ '<b>'+esc(r.org)+'</b>'+(orgIssue(r)?' • לבדיקה':'')+'<br><small>'+identifierText(r.number)+'</small>',identifierText(r.receipt)+(r.manualReceipt?' <small>הוזן ידנית</small>':'')+'<br>'+numberButton(r),identifierText(r.day),identifierText(price(r.money)),r.sources.map(x=>display(x[0])).join(', ')+(r.sources.some(x=>x[0]==='manual')?'<br><small>תורם: '+esc(r.donor||'לא ידוע')+'</small>':''),
  '<span class="pill '+(r.eligible?'yes':'')+'">'+esc(eligibilityLabel(r))+'</span>'+eligibilityAction(r)+proofs(r.proof),...(state.creditInfo.year>=2026?[findingCell(r)]:[]),
  pdfButton(r.id)+issuerButtons(r)]),'אין קבלות תואמות')
  if(running)lock(busy)

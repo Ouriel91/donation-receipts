@@ -686,9 +686,14 @@ def snapshot(year, review_paths=None):
                     pending(account,reason,pdf or '',link.target if link else None)
             from src.receipt_deduplication import _identity, _possibly_same
             from src.sync_workbook import metadata as row_metadata
-            distinct = {(account, sha) for account in [*people, 'manual']
-                        for sha, item in _catalog(scope, account)['documents'].items()
-                        if item.get('review_decision', {}).get('action') == 'distinct'}
+            distinct, entered = set(), {}
+            for account in [*people, 'manual']:
+                for sha, item in _catalog(scope, account)['documents'].items():
+                    if item.get('review_decision', {}).get('action') == 'distinct':
+                        distinct.add((account, sha))
+                    for event in item.get('review_history', []):
+                        if event.get('origin') == 'manual_entry':
+                            entered[account, sha] = event['after']
             identities = []
             for month, folder in MONTH_NAMES.items():
                 ws = wb[_MONTH_SHEET_NAMES[folder]]
@@ -754,7 +759,9 @@ def snapshot(year, review_paths=None):
                         months[month-1] += money
                         if eligible:
                             approved += Decimal(str(money))
-                    rows.append(dict(id=uid,eligibility=kind,org=org or 'ללא שם',number=number,receipt=field('receipt_number'),
+                    manual_number = any(entered.get((a, sha)) == field('receipt_number')
+                                        for a, _, hashes in sources[uid] for sha in hashes.split(','))
+                    rows.append(dict(id=uid,manualReceipt=manual_number,eligibility=kind,org=org or 'ללא שם',number=number,receipt=field('receipt_number'),
                                      day=donated.strftime('%d/%m/%Y'),iso=donated.isoformat(),month=month,
                                      money=money,status=status if status!=APPROVED or eligible else 'נדרש אימות מחדש',
                                      eligible=eligible,source=', '.join(a for a,p,h in sources[uid]),sources=sources[uid],

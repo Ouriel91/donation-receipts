@@ -314,6 +314,16 @@ REVIEWED_SYNTHETIC_SOURCES.setdefault('ui/src/receipt_summary.py', set()).add('e
 REVIEWED_SYNTHETIC_SOURCES.setdefault('ui/ui.js', set()).add('26ca093898c24d07b490001ac1e1bbf1fd4b5618bc47be527456572c0bf379a8')
 REVIEWED_SYNTHETIC_SOURCES.setdefault('ui/web_ui.py', set()).add('7a31cf2566b988178c4628106874d65a29d568f7fb10fb3ac6b5124d119cd768')
 
+REVIEWED_SYNTHETIC_SOURCES.setdefault('ui-tests/test_abbreviated_receipt.py', set()).add('7611cfa4cf47d1699d4a96c87186b70500a953282b4f5be9cbaeec10cd8604df')
+
+REVIEWED_SYNTHETIC_SOURCES.setdefault('ui-tests/test_delta_reissue_product.py', set()).add('f9c19c71c37628a866cde07792e553b83d2acc60adddc198c2438f90991b0bbe')
+
+REVIEWED_SYNTHETIC_SOURCES.setdefault('ui/src/receipt_summary.py', set()).add('01e0b830639704b52fd9d7b9537cf79e82cb35ee81584430fe5d00397014b1a0')
+
+REVIEWED_SYNTHETIC_SOURCES.setdefault('ui/ui.js', set()).add('cdcf085d5c2d469ab233ef621715afa5e2a01ae383f5f1380e7c1e50dd554fdc')
+
+REVIEWED_SYNTHETIC_SOURCES.setdefault('ui/web_ui.py', set()).add('d5aa318a3acd5e3d1d7a92fe02edb1872ff5ecd3260a72dedaa6a3a94cee0473')
+
 def _marker(text):
     key = '["\\\']?(?:' + '|'.join(sorted(PRIVATE_KEYS)) + ')["\\\']?'
     pattern = '(?<![A-Za-z0-9_-])' + key + '\\s*(?::|=|>)' + '|<' + key + '(?=\\s|/|>)' + '|^[ \\t]*\\[\\[?\\s*' + key + '(?=\\s*[\\].])' + '|^[ \\t]*' + key + '\\s*\\.[\\w.-]+\\s*='
