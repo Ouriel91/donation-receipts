@@ -258,6 +258,40 @@ REVIEWED_SYNTHETIC_SOURCES.setdefault('ui/src/sync_workbook.py', set()).add('90d
 REVIEWED_SYNTHETIC_SOURCES.setdefault('ui/ui.js', set()).add('185deae9cf47e92b9a355930e7490dda0ed0c31865b610f1210600e1770e0ad5')
 REVIEWED_SYNTHETIC_SOURCES.setdefault('ui/web_ui.py', set()).add('3801c30da2ee77704cef59a7d80bf56b4586ad0e159e12f12f13e678327e6e72')
 
+# Reviewed reconciliation code and synthetic tests only. The schema keys
+# occur in assignments, keyword arguments and delimiter-separated variables.
+# Versions newest first, including d3726f4, e787c61, 6cbdfe0 and 4934643.
+REVIEWED_SYNTHETIC_SOURCES.setdefault('ui-tests/test_delta_reissue_product.py', set()).update({
+    '3ff5e94f3dd3b1d84b7336df2640390d5b0e95247571f28bf25772c98a70e299',
+    '957dde274c87abac14c6ec34ea29f1717eb18353ca6b1b2cb972d0702bc51f94',
+    '837430f73b34f7a208a6f531c298798f22243080a4106e7cd7d78e3cddcbdc17',
+    '8d5a1336dc316e378ab48cb72d482e593951ae7991518bc38f295df5805aa985',
+    '9505d955338f3cf60aaabff92f5f553d0e3df15ce9d5ebc63c5e183fe8a23eff',
+})
+REVIEWED_SYNTHETIC_SOURCES.setdefault('ui/src/delta_reconcile.py', set()).update({
+    'e5b0a2a8770144e4335206ce03a2bc096b27ef5536eb66c88e17fd2b37acf93e',
+    '9067f6a06b17569a5d5825a2b927969016b81f29b2174565bb6dad84f43b79f2',
+    'dffe52ed92b08b230343037e522cf020f58662c1c4aeea8c56aa40b62d7a7a6e',
+    'b81bf468fa1c4b31808869ba64a2f2faef0261c8d1d4b3160eeccf459b19197b',
+    'd97c46031e47fb5ac74e4d953529843c179221bd947ff4b4b63adb8fa250f425',
+})
+REVIEWED_SYNTHETIC_SOURCES.setdefault('ui/src/receipt_metadata_extractor.py', set()).update({
+    'd04a908a50675f202433714dd29465c53552851e5c44ed795c2d0fa58a1b0448',
+})
+REVIEWED_SYNTHETIC_SOURCES.setdefault('ui/src/sync_workbook.py', set()).update({
+    '876e6ddb9ce50f692f5c60cb37ad245c7d37adbc381f11667014d5189811edb5',
+    '243393fff03feb54119ee7c2fa9dd84a60e9d9aecd74ccf40a152b0cc11bff46',
+    '36eaaf9152b96c275af84f0948e209224d184b8e96847c4ae3e1d344d46e6af1',
+})
+REVIEWED_SYNTHETIC_SOURCES.setdefault('ui/ui.js', set()).update({
+    '25c8f463e9750ea5b1a92336f11d74665d4e1f834c848595e413fedae884b35a',
+    '4b25c28a05a32415d5fd201dbc7145ee46948e02e5ccd38c38c75c94b28ef182',
+    '2de9bf24494758a6923cbe9aa999c0324e08fa63293019a13aaec2c78799cadd',
+})
+REVIEWED_SYNTHETIC_SOURCES.setdefault('ui/web_ui.py', set()).update({
+    '6428684a55980c17aaab035e60f0e5ee36d0cd2ef3e972dc782b552ad497bb65',
+    '2745600c8632499ace02d0fa709ac1de1869d9311813d23574af70bcc19c53ea',
+})
 
 def _marker(text):
     key = '["\\\']?(?:' + '|'.join(sorted(PRIVATE_KEYS)) + ')["\\\']?'
