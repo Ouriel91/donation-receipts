@@ -619,16 +619,50 @@ async function showHistory(){
  }catch{panel.textContent='לא ניתן להציג את ההיסטוריה כרגע. נסו לרענן את הדף.'}
 }
 
+function comparePair(account,pair){
+ const dialog=document.createElement('dialog')
+ dialog.innerHTML='<div class="stack"><h2>בדיקה ידנית • חסרים מספרי קבלה ודיווח</h2>'+
+  '<p>תאריך וסכום זהים אינם הוכחה לכפילות. השוו את שני המסמכים. אם אין ודאות השאירו לבדיקה.</p>'+
+  pair.rows.map((row,i)=>'<button type="button" data-source="'+i+'">PDF • '+esc(row.join(' '))+'</button>').join('')+
+  '<form method="dialog"><button value="">להשאיר לבדיקה</button> '+
+  '<button disabled value="distinct">שתי תרומות נפרדות</button> '+
+  '<button disabled value="duplicate">אותה תרומה</button></form></div>'
+ const seen=new Set()
+ for(const button of dialog.querySelectorAll('[data-source]'))button.onclick=guard(async()=>{
+  const i=button.dataset.source
+  await openPdf({account,sha:pair.hashes[i]})
+  seen.add(i)
+  if(seen.size===2)for(const choice of dialog.querySelectorAll('form button'))choice.disabled=false
+ })
+ document.body.append(dialog)
+ return new Promise(resolve=>{
+  dialog.onclose=()=>{dialog.remove();resolve(dialog.returnValue)}
+  dialog.showModal()
+ })
+}
+
 async function previewDuplicates(account){
  const year=+$('year').value
  lock(true)
  try{
-  const plan=await api('duplicate-preview',{account,year})
-  if(!plan.removed)return message('לא נמצאו תיקונים אוטומטיים בטוחים. עדיין ייתכנו כפילויות לבדיקה.')
+  const request={account,year}
+  let plan=await api('duplicate-preview',request)
+  if(!plan.removed){
+   for(const pair of plan.candidates||[]){
+    const decision=await comparePair(account,pair)
+    if(!decision)continue
+    Object.assign(request,{candidate:pair.token,decision})
+    plan=await api('duplicate-preview',request)
+    break
+   }
+   if(!request.decision)return message('לא בוצע תיקון. עדיין ייתכנו כפילויות לבדיקה.')
+  }
   const moves=plan.archive_to_survivor.map(([from,to],i)=>from.join(' ')+' ← '+to.join(' ')+' • '+plan.amounts[i]+' ₪').join('\n')
-  if(!confirm([accountLabel(account),year,'מספר שורות שיועברו לארכיון: '+plan.removed,moves,
-   'קובצי המקור יישמרו והדוח המאוחד יעודכן. לאשר את התיקון?'].join('\n')))return
-  const result=await api('duplicate-approve',{account,year,approval:plan.approval})
+  const details=request.decision==='distinct'?'לאשר שמדובר בשתי תרומות נפרדות? שתי השורות יישמרו.':
+   ['מספר שורות שיועברו לארכיון: '+plan.removed,moves,
+    'קובצי המקור יישמרו והדוח המאוחד יעודכן. לאשר את התיקון?'].join('\n')
+  if(!confirm([accountLabel(account),year,details].join('\n')))return
+  const result=await api('duplicate-approve',{...request,approval:plan.approval})
   await refresh()
   message('שורות שהועברו לארכיון: '+result.removed+' • גיבוי: '+result.snapshot)
  }finally{lock(false)}

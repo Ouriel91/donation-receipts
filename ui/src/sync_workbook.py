@@ -799,6 +799,21 @@ def _reissue_name_check(names, records):
         return 'REPEATED_SHA'
     reserved = any(_reserved_oc_names(left, right)
                    for i, left in enumerate(names) for right in names[:i])
+    # Two SHA-named sources with a single non-strict attachment each.
+    # This only lifts the veto after content verification, never assigns a role.
+    if len(records) == 2 and {bool(m.tax_report_number) for _, m in records} == {True, False}:
+        tails = set()
+        for group, (sha, _) in zip(names, records):
+            if len(group) != 2 or group[0].name.lower() != f'{sha}.pdf':
+                break
+            attachment = group[1]
+            match = re.fullmatch(r'[a-z0-9_-]*[a-z][a-z0-9_-]*[0-9]([oc])\.pdf', attachment.name, re.I)
+            if (not match or _oc_role(attachment) or '__' in attachment.stem
+                    or set(re.split('[_-]', attachment.stem.lower())) & {'copy','original','o','c'}):
+                break
+            tails.add(match[1].lower())
+        if tails == {'o', 'c'}:
+            return 'CONTENT_REISSUE'
     roles = set()
     hints = set()
     for group, (doc, _) in zip(names, records):
@@ -889,7 +904,10 @@ def _verified_reissue(keys, rows, entries, state, base, *, diagnostics=None):
             return reject('PUBLISHED_MISMATCH')
         records.extend(sources)
     reason = _reissue_name_check(names, records)
-    if reason not in ('PLAIN', 'RESERVED_SINGLE_ROLE'):
+    if reason == 'CONTENT_REISSUE':
+        if len(keys) != 2 or base.name == 'manual':
+            return reject('DISPUTED_OC')
+    elif reason not in ('PLAIN', 'RESERVED_SINGLE_ROLE'):
         return reject(reason)
     groups = consolidate_receipts(records)
     if len(groups) != 1 or groups[0].suspected_group:
@@ -992,7 +1010,7 @@ def reviewed_oc_pair(rows, entries, state, receipts_base, original, copied, *, y
             'amount': str(amount.normalize())}
 
 
-def filter_verified_pdf_rows(wb, entries, rows, state, receipts_base, *, year=None, preserve_ids=()):
+def filter_verified_pdf_rows(wb, entries, rows, state, receipts_base, *, year=None, preserve_ids=(), confirmed_pair=None):
     """Retain the first publication for SHA matches and verified O/C pairs.
 
     Retain every excluded row and its manual cells in place using the existing
@@ -1034,6 +1052,12 @@ def filter_verified_pdf_rows(wb, entries, rows, state, receipts_base, *, year=No
         pairs[key] = (partner, proof['copy_sha'])
     from src.receipt_deduplication import _identity, _consistent_optional_fields
 
+    if confirmed_pair:
+        first, second = confirmed_pair
+        if first in pairs or second in pairs:
+            raise ValueError('Conflicting review')
+        pairs[second] = (first, entries[first]['documents'][0])
+        pairs[first] = (second, entries[first]['documents'][0])
     owners = defaultdict(set)
     source_evidence = {}
     removed = 0

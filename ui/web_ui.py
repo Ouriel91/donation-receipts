@@ -1479,7 +1479,8 @@ def dispatch(action, data):
                 if not isinstance(approval, str) or not re.fullmatch('[0-9a-f]{64}', approval):
                     raise Notice('נדרשת תצוגה מקדימה חדשה')
             try:
-                return reconcile(scope, account, year_of(data), approval)
+                return reconcile(scope, account, year_of(data), approval,
+                                 candidate=data.get('candidate'), decision=data.get('decision'))
             except Exception as exc:
                 if (scope.runtime / 'delta-repair-pending.json').exists():
                     raise Notice('התיקון נקטע. יש לשחזר את הגיבוי המלא לפני המשך העבודה.') from None

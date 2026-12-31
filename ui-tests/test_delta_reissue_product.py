@@ -173,6 +173,9 @@ def test_reissue_requires_unambiguous_evidence(tmp_path, monkeypatch, case):
     ('123O', '123O', True), ('x ORIGINAL', 'plain', True),
     ('plain', 'x_COPY', True), ('123O', '123C', False),
     ('x ORIGINAL', 'x COPY', False), ('0123O', '123C', False),
+    ('Alpha123XYZ_AB123456o', 'Bravo456ABC_XY654321c', True),
+    ('Alpha123XYZ_AB123456o__2', 'Bravo456ABC_XY654321c', False),
+    ('copy_pre123O', 'next123C', False), ('pre123O', 'next123O', False),
     ('pre123O', '123C', False), ('123O__2', '123C__3', False),
     ('x ORIGINAL', 'x COPY__2', False),
     ('ORIGINAL-x', 'COPY-x', False), ('123C__2', 'plain', False),
@@ -248,3 +251,80 @@ def test_lone_role_requires_complementary_reporting(tax):
     from src.receipt_metadata_extractor import ReceiptMetadata
     records = [(Path(key), ReceiptMetadata(tax_report_number=tax)) for key in ('one', 'two')]
     assert _reissue_name_check([[Path('123O.pdf')], [Path('plain.pdf')]], records) == 'RESERVED_OC'
+
+
+@pytest.mark.parametrize('case', ['same', 'different', 'distinct', 'duplicate'])
+def test_installed_patterns(env, monkeypatch, case):
+    import web_ui
+    from src.delta_reconcile import audit
+    from src.sync import publish
+    base, registry, provider, _ = env
+    monkeypatch.setenv('DONATION_RECEIPTS_REGISTRY_ROOT', str(registry))
+    user = UserScope.open('local', base)
+    user.create()
+    user.configure('primary', 'alpha@example.test')
+    provider.account_dir = user.account('primary')
+    monkeypatch.setattr(web_ui, 'scope', user)
+    incomplete = case in ('distinct', 'duplicate')
+    year, month, positions = (2025, '03', (7, 8)) if incomplete else (2026, '12', (2, 5))
+    args = dict(accounts_dir=user.accounts, receipts_dir=user.receipts, reports_dir=user.reports,
+                account='primary', root=user.runtime, public_registry=user.registry, user=user.user,
+                identity_scope=user.identity_scope('primary'))
+    def delta():
+        run_delta(**args, provider=provider, manifest_path=user.manifest, now=NOW, year=year)
+    plain = test_sync.synthetic_text
+    monkeypatch.setattr(test_sync, 'synthetic_text', lambda raw: plain(raw).replace('קבלה מס \n', 'קבלה\n') +
+                        ('אישור דיווח: 456789\n' if json.loads(raw)['variant']=='reported' else ''))
+    originals = []
+    for i in range(2, positions[-1]+1):
+        target = i in positions
+        number = ('' if incomplete else '12345') if target else str(10000+i)
+        day = 15 if target else i
+        raw = document(number, date=f'{day:02}/{month}/{year}',
+                       variant='reported' if not incomplete and i==5 else str(i))
+        mail(provider, raw, msg=str(i))
+        if target:
+            originals.append(raw)
+            stem = 'Alpha123XYZ_AB123456' if i==2 or case=='same' else 'Bravo456ABC_XY654321'
+            name = f'Synthetic_ABC_12345_12345{i}.pdf' if incomplete else stem+('o.pdf' if i==2 else 'c.pdf')
+            provider.fetch_emails.return_value[0]['attachments'][0]['filename'] = name
+        with monkeypatch.context() as old:
+            if not incomplete and i==5:
+                old.setattr("src.sync_workbook._verified_identity_pairs", lambda *a, **kw: {})
+            delta()
+    path = annual_report(user.reports, 'primary', year)
+    with closing(load(path)) as wb:
+        entries, rows = managed_rows(wb)
+        assert sorted(n for ws,n in rows.values() if metadata(ws,n).receipt_number in ('','12345')) == list(positions)
+    run_combined(user, year)
+    request = dict(account='primary', year=year)
+    counts = audit(user, web_ui.snapshot)['years'][year]
+    preview = web_ui.dispatch('duplicate-preview', request)
+    if incomplete:
+        assert counts['CONFLICT_OR_INCOMPLETE'] == 1 and not preview['removed']
+        candidate, = preview['candidates']
+        assert [p[1] for p in candidate['rows']] == list(positions)
+        request.update(candidate=candidate['token'], decision=case)
+        preview = web_ui.dispatch('duplicate-preview', request)
+    else:
+        assert counts['verified'] == 1, dict(counts)
+    assert preview['removed'] == int(case!='distinct')
+    before = path.read_bytes()
+    pdf = next(p for p in user.receipts.rglob('*.pdf') if p.read_bytes()==originals[0])
+    pdf.write_bytes(b'changed')
+    with pytest.raises(web_ui.Notice):
+        web_ui.dispatch('duplicate-approve', dict(request, approval=preview['approval']))
+    assert path.read_bytes()==before
+    pdf.write_bytes(originals[0])
+    web_ui.dispatch('duplicate-approve', dict(request, approval=preview['approval']))
+    for _ in range(2):
+        delta()
+        publish(**args, year=year, full_report=True)
+        run_combined(user, year)
+        counts = audit(user, web_ui.snapshot)['years'][year]
+        assert counts['CONFIRMED_DISTINCT' if case=='distinct' else 'consolidated']==1
+        assert counts['ACCOUNT_ROWS']==counts['COMBINED_ROWS']==counts['UI_ROWS']==positions[-1]-1-preview['removed']
+        if not incomplete:
+            assert [r['tax'] for r in web_ui.snapshot(year)['rows']].count('456789')==1
+        assert not web_ui.dispatch('duplicate-preview', dict(account='primary',year=year))['removed']
+        assert set(originals) <= {p.read_bytes() for p in user.receipts.rglob('*.pdf')}

@@ -38,7 +38,81 @@ def _snapshot(scope, paths, token):
     return folder.name
 
 
-def reconcile(scope, account, year, approve=None):
+def _review_pairs(wb, rows, entries, state, queue, base, year, fingerprint):
+    """Return isolated, source-bound incomplete pairs for human comparison only."""
+    from collections import defaultdict, Counter
+    from src.delta_sync import all_rows
+    from src.receipt_deduplication import _identity, _consistent_optional_fields, consolidate_receipts
+    from src.receipt_summary import _extract_row
+    from src.report_layout import _report_field_columns
+    from src.sync_state import document_paths, effective_metadata
+    from src.sync_workbook import COLUMN_HEADERS_HE, receipt_source_evidence
+
+    coords = {(ws.title, n): key for key, (ws, n) in rows.items()}
+    active = all_rows(wb)
+    records = [(Path(str(i)), metadata(*pair)) for i, pair in enumerate(active.values())]
+    keys = [coords.get(coord) for coord in active]
+    groups = defaultdict(list)
+    for group in consolidate_receipts(records):
+        if group.suspected_group:
+            groups[group.suspected_group].extend(keys[int(path.name)] for path in group.sources)
+    ownership = Counter(doc for entry in entries.values() for doc in entry['documents'])
+
+    def evidence(key):
+        entry = entries[key]
+        ws, n = rows[key]
+        published = metadata(ws, n)
+        core = _identity(published)
+        if (core[1] or not core[0] or not core[2] or core[2].year != year or not core[3]
+                or published.tax_report_number or len(entry['documents']) != 1
+                or not entry.get('owned_source_fields') or entry.get('historical_review')
+                or entry.get('historical_manual_conflicts') or entry.get('identifier_approvals')
+                or entry.get('reviewed_oc_pair') or entry.get('historical_publication_ids')):
+            return
+        cols = _report_field_columns(ws)
+        for field in ('registration_number','receipt_number','receipt_date','amount','tax_report_number','donor_id'):
+            if field not in cols:
+                return
+            cell = ws.cell(n, cols[field])
+            if (cell.comment or cell.data_type in ('f','b','e')
+                    or not cell.value and entry.get('managed', {}).get(COLUMN_HEADERS_HE[field])):
+                return
+        sha, = entry['documents']
+        item = state['documents'].get(sha, {})
+        queued = queue['documents'].get(sha)
+        if (ownership[sha] != 1 or not item.get('metadata') or item.get('logical_id') != key
+                or queued and queued.get('stage') != 'published'):
+            return
+        for source in (item, queued or {}):
+            if (source.get('review_decision') or source.get('verified_identifier_updates')
+                    or source.get('donation_amount_override') is not None
+                    or source.get('donation_date_override') is not None):
+                return
+        paths = document_paths(base.parent, base.name, state, [sha])
+        if len(paths) != 1 or paths[0].suffix.lower() != '.pdf':
+            return
+        fresh = _extract_row(paths[0], base.name, None, year)
+        proof = receipt_source_evidence(paths[0], fresh)
+        if (proof['sha256'] != sha or proof['receipt_numbers'] or proof['multiple_amounts']
+                or 'תאריך מתוך שם הקובץ' in fresh.notes):
+            return
+        for meta in (fresh, effective_metadata(item)):
+            if (_identity(meta) != core or meta.tax_report_number or meta.donor_id != published.donor_id):
+                return
+        return sha, fresh
+
+    for pair in groups.values():
+        if len(pair) != 2 or None in pair:
+            continue
+        sources = [evidence(key) for key in pair]
+        if not all(sources) or not _consistent_optional_fields([meta for _, meta in sources]):
+            continue
+        hashes = [sha for sha, _ in sources]
+        token = digest(json.dumps([fingerprint, pair, hashes]).encode())
+        yield token, pair, hashes
+
+
+def reconcile(scope, account, year, approve=None, *, candidate=None, decision=None):
     account = identifier(account)
     scope.require_account(account)
     if not 1900 <= year <= 9998:
@@ -70,14 +144,30 @@ def reconcile(scope, account, year, approve=None):
         inputs = [digest(before), state, queue, account, year,
                   [digest(file.read_bytes()) if file.exists() else None for file in map(safe_path, dependencies)]]
         fingerprint = digest(json.dumps(inputs, sort_keys=True).encode())
-        removed = filter_verified_pdf_rows(wb, entries, rows, state, scope.receipts / account, year=year)
-        if not removed:
-            if approve:
+        base = scope.receipts / account
+        selected = None
+        candidates = []
+        for handle, pair, hashes in _review_pairs(wb, rows, entries, state, queue, base, year, fingerprint):
+            candidates.append(dict(token=handle, rows=[previous[k] for k in pair], hashes=hashes))
+            if candidate == handle:
+                selected = pair
+        if candidate is not None or decision is not None:
+            if not selected or decision not in ('distinct', 'duplicate'):
                 raise ValueError('Preview changed')
-            return {'removed': 0}
+        if decision == 'distinct':
+            removed = 0
+        else:
+            removed = filter_verified_pdf_rows(wb, entries, rows, state, base, year=year,
+                                               confirmed_pair=selected)
+            if selected and (removed != 1 or selected[1] in rows or selected[0] not in rows):
+                raise ValueError('Preview changed')
+            if not removed:
+                if approve:
+                    raise ValueError('Preview changed')
+                return dict(removed=0, candidates=candidates) if candidates else {'removed': 0}
         changes = []
         amounts = []
-        retained = set()
+        retained = set(selected) if decision == 'distinct' else set()
         for key, entry in entries.items():
             for old in entry.get('historical_publication_ids', []):
                 if old in previous and old not in rows:
@@ -96,12 +186,24 @@ def reconcile(scope, account, year, approve=None):
                     if item.get('review_decision') or not item['stage'].startswith('published'):
                         raise ValueError('Resolve pending decisions first')
                     item['logical_id'] = key
-        token = digest(json.dumps([fingerprint, changes, entries], sort_keys=True).encode())
+        token = digest(json.dumps([fingerprint, changes, entries, candidate, decision], sort_keys=True).encode())
         if approve is None:
             return {'removed': removed, 'archive_to_survivor': changes, 'approval': token,
                     'amounts': amounts}
         if approve != token:
             raise ValueError('Preview changed')
+        if selected:
+            from datetime import datetime, timezone
+            record = dict(action=decision, pair=candidate, publications=selected,
+                          reviewed_at=datetime.now(timezone.utc).isoformat())
+            for key in retained:
+                for sha in entries[key]['documents']:
+                    for catalog in (state, queue):
+                        source = catalog['documents'].get(sha)
+                        if source:
+                            source.setdefault('review_history', []).append(record)
+                            if decision == 'distinct':
+                                source['review_decision'] = record
         write_sources(wb, entries, rows, state, scope.receipts, account)
         write_totals(wb, rows, True, preserve_formulas=True)
         config = load_account_config(scope.accounts, account)
@@ -173,10 +275,10 @@ def audit_year(scope, year, accounts, snapshot):
             state = dict(catalog, **catalog['decisions'])
             base = scope.receipts / account
             copies = _original_copy_pairs(rows, entries, state, base)
-            conflicts = set()
+            conflicts = {}
             for group in consolidate_receipts(records):
                 if group.suspected_group:
-                    conflicts.add(group.suspected_group)
+                    conflicts.setdefault(group.suspected_group, []).extend(owners[k] for k in group.sources)
                     continue
                 keys = [owners[key] for key in group.sources]
                 if len(keys) < 2:
@@ -194,8 +296,14 @@ def audit_year(scope, year, accounts, snapshot):
                 else:
                     counts[reason] += 1
                     counts['verified' if preferred else 'review'] += 1
-            counts['CONFLICT_OR_INCOMPLETE'] += len(conflicts)
-            counts['review'] += len(conflicts)
+            for keys in conflicts.values():
+                if all(key in rows and entries[key]['documents'] and all(
+                        state['documents'].get(doc, {}).get('review_decision', {}).get('action') == 'distinct'
+                        for doc in entries[key]['documents']) for key in keys):
+                    counts['CONFIRMED_DISTINCT'] += 1
+                else:
+                    counts['CONFLICT_OR_INCOMPLETE'] += 1
+                    counts['review'] += 1
 
     view = snapshot(year)
     visible = {}
