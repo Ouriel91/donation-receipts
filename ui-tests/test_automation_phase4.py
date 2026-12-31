@@ -88,7 +88,7 @@ def test_reopen_read_only_and_resume(scheduled,monkeypatch):
     key = daily.binding(scope)
     record = dict(start=datetime.now().isoformat(),status='running',attempt=1)
     atomic_json(scope.runtime/'automatic-delta.json',record)
-    monkeypatch.setattr(ui,'snapshot',lambda year:dict(year=year))
+    monkeypatch.setattr(ui,'snapshot',lambda year, **kwargs:dict(year=year))
     observed = []
     def delta(**kw):
         for _ in range(2):

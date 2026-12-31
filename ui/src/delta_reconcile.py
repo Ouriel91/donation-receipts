@@ -38,7 +38,7 @@ def _snapshot(scope, paths, token):
     return folder.name
 
 
-def _review_pairs(wb, rows, entries, state, queue, base, year, fingerprint):
+def _review_pairs(wb, rows, entries, state, queue, base, year, fingerprint, focus):
     """Return isolated, source-bound incomplete pairs for human comparison only."""
     from collections import defaultdict, Counter
     from src.delta_sync import all_rows
@@ -115,7 +115,8 @@ def _review_pairs(wb, rows, entries, state, queue, base, year, fingerprint):
     reserved = {proof[role] for proof in state.get('reviewed_oc_pairs', {}).values()
                 for role in ('original', 'copy')}
     for pair in groups.values():
-        if len(pair) != 2 or None in pair or reserved.intersection(pair):
+        if (len(pair) != 2 or None in pair or reserved.intersection(pair)
+                or focus is not None and focus not in pair):
             continue
         pair.sort(key=lambda key: (order[rows[key][0].title], rows[key][1]))
         sources = [evidence(key) for key in pair]
@@ -211,8 +212,9 @@ def reconcile(scope, account, year, approve=None, *, candidate=None, decision=No
         base = scope.receipts / account
         selected = None
         candidates = []
-        correction = None
-        if historical is not None:
+        correction = manual_edit = None
+        verify_versions = historical is not None or focus is not None and decision == 'fill'
+        if verify_versions:
             watched = [path, catalog_path, queue_path, *dependencies]
             def versions():
                 return [digest(p.read_bytes()) if p.exists() else None for p in map(safe_path, watched)]
@@ -221,29 +223,40 @@ def reconcile(scope, account, year, approve=None, *, candidate=None, decision=No
                     or _publication_catalog(scope.runtime, account)[1] != state
                     or (_state(queue_path) if account == 'manual' else read_state(queue_path, account)) != queue):
                 raise ValueError('Preview changed')
+        if historical is not None:
             from src.historical_review import inspect_book
-            target = edit['publication'] if edit else None
             group, offers = inspect_book(scope, account, year, wb, entries, rows, state, queue,
-                                         fingerprint, target, quality=quality)
+                                         fingerprint, (edit['publication'],) if edit else (), quality=quality)
             if stamps != versions() or marker.exists() or pending(scope):
                 raise ValueError('Preview changed')
             if edit:
+                target = edit['publication']
                 row = next((r for r in group['rows'] if r['publication'] == target), None)
                 if not row:
                     raise ValueError('Preview changed')
                 if not row.get('edit_token'):
-                    raise ValueError(row.get('block') or row.get('detail') or 'Protected decision')
+                    from src.historical_review import correction_error
+                    block = row.get('block') or row.get('detail') or row.get('reason') or 'Protected decision'
+                    if preview and row.get('sha') == edit['sha']:
+                        return dict(suggestion=row.get('suggestion'), warning=correction_error(ValueError(block)))
+                    raise ValueError(block)
                 published = metadata(*rows[target])
                 if (row.get('sha') != edit['sha']
                         or inputs[-1][0] != edit['revision'] or published.receipt_number != edit['current']):
                     raise ValueError('Preview changed')
                 if preview:
-                    return {k: row.get(k) for k in ('edit_token', 'suggestion', 'reason', 'detail', 'token')}
-                if historical != [row['edit_token']]:
-                    raise ValueError('Preview changed')
+                    result = {k: row.get(k) for k in ('edit_token', 'suggestion', 'detail', 'token')}
+                    if row.get('reason') == 'cross_account_review':
+                        from src.historical_review import correction_error
+                        result['warning'] = correction_error(ValueError('Cross-account review'))
+                    return result
                 value = edit['value']
-                validate_edit(scope, account, year, published, value)
-                offers = {row['edit_token']: (target, value)}
+                if not (row.get('token') and historical == [row['token']] and value == row['number']):
+                    if historical != [row['edit_token']]:
+                        raise ValueError('Preview changed')
+                    validate_edit(scope, account, year, published, value)
+                    offers = {row['edit_token']: (target, value)}
+                    manual_edit = edit
             if preview:
                 return group
             if not historical or len(set(historical)) != len(historical) or not set(historical) <= offers.keys():
@@ -253,9 +266,18 @@ def reconcile(scope, account, year, approve=None, *, candidate=None, decision=No
             decision = 'fill'
             candidate = digest(json.dumps(historical).encode())
         for handle, pair, hashes, number in (() if historical is not None else
-                _review_pairs(wb, rows, entries, state, queue, base, year, fingerprint)):
-            if focus is not None and focus not in pair:
-                continue
+                _review_pairs(wb, rows, entries, state, queue, base, year, fingerprint, focus)):
+            if number and focus is not None:
+                # The inline fill keeps the verified-number protections for both
+                # sources, including cross-account matches and reviewed cells.
+                from src.historical_review import inspect_book
+                group, offers = inspect_book(scope, account, year, wb, entries, rows, state, queue,
+                                             fingerprint, tuple(pair))
+                if set(offers.values()) != {(key, number) for key in pair}:
+                    if candidate == handle:
+                        raise ValueError('Cross-account review' if any(
+                            r.get('reason') == 'cross_account_review' for r in group['rows']) else 'Preview changed')
+                    continue
             candidates.append(dict(token=handle, rows=[describe(k) for k in pair], hashes=hashes))
             if number:
                 candidates[-1]['number'] = number
@@ -332,8 +354,8 @@ def reconcile(scope, account, year, approve=None, *, candidate=None, decision=No
             from datetime import datetime, timezone
             record = dict(action=decision, pair=candidate, publications=selected,
                           reviewed_at=datetime.now(timezone.utc).isoformat())
-            if edit:
-                record.update(origin='manual_entry', before=edit['current'], after=edit['value'])
+            if manual_edit:
+                record.update(origin='manual_entry', before=manual_edit['current'], after=manual_edit['value'])
             for key in retained:
                 for sha in entries[key]['documents']:
                     for catalog in (state, queue):
@@ -359,7 +381,7 @@ def reconcile(scope, account, year, approve=None, *, candidate=None, decision=No
         backup = _snapshot(scope, [path, catalog_path, queue_path, combined, legacy,
                                    scope.runtime / 'product-run-state.json',
                                    scope.runtime / f'combined-{year}-intent.json'], token)
-        if historical is not None:
+        if verify_versions:
             from src.sync_state import document_paths
             if stamps != versions() or any(len(document_paths(scope.receipts, account, state,
                                                                entries[k]['documents'])) != 1 for k in selected):

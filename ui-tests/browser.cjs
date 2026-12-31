@@ -4,8 +4,7 @@ let step='launch'
 ;(async()=>{
  const browser=await chromium.launch(process.env.CHROME_PATH?{executablePath:process.env.CHROME_PATH}:{channel:'chrome',headless:true})
  try {
- if(process.argv.includes('--correction'))return await correction(browser)
- if(process.argv.includes('--quality'))return await quality(browser,process.argv.at(-1))
+ if(process.argv.includes('--correction'))return await correction(browser,process.argv.at(-1))
  for(const width of [1440,390]){
   const p=await browser.newPage({locale:'he-IL',viewport:{width,height:910}})
   p.setDefaultTimeout(18000)
@@ -35,7 +34,6 @@ let step='launch'
     return r.fulfill({json:status})
    }
    if(name==='/status')return r.fulfill({json:automatic?{automatic:true,busy:true,log:[],run:'auto',stages:status.run.stages}:{busy:false,log:[],run:'demo'}})
-   if(name==='/quality')return r.fulfill({json:[]})
    if(name==='/view')return r.fulfill({json:data})
    if(name==='/finding'){
     const t=r.request().postDataJSON()
@@ -63,118 +61,16 @@ let step='launch'
   const originalNumber=rows[0].receipt
   assert.equal(await p.locator('[data-number]').count(),0)
   rows[0].receipt=''
-  data.publicationTrusted=true
-  const finishQuality=()=>p.evaluate(async()=>{while(qualityWork)await qualityWork})
-  const refreshAndInspect=async(focus=false)=>{
-   await p.evaluate(focus=>refresh(focus),focus)
-   await finishQuality()
-  }
-  await finishQuality()
-  let protectedRow=true,approved=false,qualityCalls=0
-  await p.route('**/quality',r=>{
-   qualityCalls++
-   return r.fulfill({json:[]})
-  })
-  await refreshAndInspect()
-  await refreshAndInspect(true)
-  assert.equal(qualityCalls,1)
-  data.revision='next'
-  await refreshAndInspect(true)
-  assert.equal(qualityCalls,2)
-  await p.evaluate(()=>{state.qualityAt-=31000;return refresh(true)})
-  await finishQuality()
-  assert.equal(qualityCalls,3)
-  await p.route('**/quality',r=>r.fulfill({status:400,json:{error:'quality unavailable'}}),{times:1})
-  await refreshAndInspect()
-  assert.match(await p.innerText('#qualityWarning'),/quality unavailable/)
-  await refreshAndInspect(true)
-  assert.match(await p.innerText('#qualityWarning'),/quality unavailable/)
-  assert.equal(qualityCalls,3)
-  await refreshAndInspect()
-  assert.equal(qualityCalls,4)
-  assert(await p.locator('#qualityWarning').isHidden())
-  data.revision='demo'
-  const pdfs=[]
-  let releaseInspection
-  const inspection=new Promise(resolve=>{releaseInspection=resolve})
-  await p.route('**/quality',async r=>{
-   await inspection
-   return r.fulfill({json:[{account:'one',counts:{actionable:1},
-    rows:[{publication:'test',actionable:true,issues:['missing_name','missing_source'],
-     duplicate:!protectedRow&&!approved,edit_token:protectedRow?null:'synthetic',
-     explanation:protectedRow?'המספר מוגן בעקבות החלטה קודמת.':''}]}]})
-  })
   await p.evaluate(()=>refresh())
-  const finding=p.locator('.finding summary').first()
-  await finding.click()
-  releaseInspection()
-  await finishQuality()
-  assert.equal(await p.locator('.finding details[open]').count(),1)
-  assert.doesNotMatch(await p.innerText('#receipts'),/החלטה קודמת/)
-  await finding.click()
-  await p.waitForFunction(()=>document.querySelector('#receipts').innerText.includes('החלטה קודמת'))
-  assert.equal(await p.locator('[data-number]').count(),0)
-  protectedRow=false
-  await p.route('**/duplicate-preview',r=>{
-   assert.equal(r.request().postDataJSON().focus,'test')
-   return r.fulfill({json:{removed:1,approval:'preview',archive_to_survivor:[[['March',8],['March',7]]],
-    amounts:[300],comparisons:[{rows:[7,8].map(n=>['March',n,'0009','15/03/2025',300]),hashes:['a','b']}]}})
-  })
-  await p.route('**/pdf',r=>{pdfs.push(r.request().postDataJSON().sha);return r.fulfill({body:'%PDF-synthetic'})})
-  await p.route('**/duplicate-approve',r=>{
-   assert.equal(r.request().postDataJSON().approval,'preview')
-   approved=true
-   return r.fulfill({json:{removed:1,snapshot:'synthetic'}})
-  })
-  await p.route('**/number-preview',r=>r.fulfill({json:{edit_token:'synthetic',suggestion:'0017'}}))
-  await p.route('**/number-save',r=>{
-   const request=r.request().postDataJSON()
-   assert.equal(request.token,'synthetic')
-   rows[0].receipt=request.value
-   return r.fulfill({json:{}})
-  })
-  await refreshAndInspect()
-  for(const filter of ['action','org','pdf','missing']){
-   await p.selectOption('#issue',filter)
-   await p.waitForFunction(()=>document.querySelectorAll('[data-number]').length===1)
-   assert.equal(await p.locator('[data-number]').first().getAttribute('data-number'),'1')
-  }
+  assert.equal(await p.getByRole('button',{name:'השלמת מספר',exact:true}).count(),1)
+  await p.route('**/number-preview',r=>r.fulfill({json:{suggestion:'0017',warning:'המספר מוגן בעקבות החלטה קודמת.'}}))
   await p.click('[data-number]')
-  assert.equal(await p.inputValue('#numberValue'),'0017')
+  assert.match(await p.innerText('dialog'),/החלטה קודמת/)
+  assert.match(await p.innerText('dialog'),/0017/)
+  assert.equal(await p.locator('#numberSave').count(),0)
   await p.click('#numberCancel')
-  assert.equal(rows[0].receipt,'')
-  await p.route('**/number-preview',r=>r.fulfill({json:{token:'verified',edit_token:'synthetic',suggestion:'0017'}}),{times:1})
-  await p.route('**/duplicate-preview',r=>r.fulfill({status:400,json:{error:'pair unavailable'}}),{times:1})
-  await p.click('[data-number]')
-  assert.match(await p.innerText('dialog'),/pair unavailable/)
-  await p.fill('#numberValue','0009')
-  cancel=false
-  await p.click('#numberSave')
-  await p.waitForFunction(()=>document.querySelectorAll('[data-number]').length===0)
-  await p.waitForSelector('dialog [data-source]')
-  assert.match(await p.innerText('dialog'),/יישאר בדוח/)
-  await p.click('dialog button[value=""]')
-  assert(!approved)
-  assert.equal(rows[0].receipt,'0009')
-  await p.selectOption('#issue','duplicate')
-  await p.route('**/duplicate-preview',r=>r.fulfill({json:{removed:1}}),{times:1})
-  await p.click('[data-duplicate-review]')
-  await p.waitForFunction(()=>document.querySelector('#message').textContent.includes('לא בוצע איחוד'))
-  assert(!approved)
-  await p.click('[data-duplicate-review]')
-  assert(await p.isDisabled('button[value="archive"]'))
-  for(const i of [0,1])await p.click('[data-source="'+i+'"]')
-  await p.click('button[value="archive"]')
-  await p.waitForFunction(()=>document.querySelector('#issue option[value="duplicate"]').text.endsWith('(0)'))
-  assert(approved)
-  assert.deepEqual(pdfs,['a','b'])
-  assert.equal(await p.locator('[data-duplicate-review]').count(),0)
-  await p.unroute('**/quality')
-  await p.route('**/quality',r=>r.fulfill({json:[]}))
-  cancel=true
   rows[0].receipt=originalNumber
-  await p.selectOption('#issue','')
-  await refreshAndInspect()
+  await p.evaluate(()=>refresh())
   assert(await p.evaluate(()=>document.documentElement.dir==='rtl'&&document.documentElement.scrollWidth<=innerWidth+2))
   {
    assert.deepEqual(await p.locator('#nav button').evaluateAll(bs=>bs.map(b=>b.id.slice(2))),['guide','accounts','home','scan','review','upload','automation','report','submit'])
@@ -396,221 +292,99 @@ let step='launch'
 })().catch(e=>{console.error('failed',step,e.stack);process.exitCode=1})
 
 
-// Playwright drives the actual Python dispatcher through a synthetic pytest fixture.
-async function correction(browser){
- const replies=require('node:readline').createInterface({input:process.stdin})[Symbol.asyncIterator]()
- try{
-  const p=await browser.newPage()
-  p.setDefaultTimeout(60000)
-  p.on('dialog',d=>d.accept())
-  const errors=[]
-  p.on('pageerror',err=>errors.push(err.message))
-  await p.clock.setFixedTime(new Date('2025-04-01T12:00:00Z'))
-  await p.route('**/*',async route=>{
-   const action=new URL(route.request().url()).pathname.slice(1)
-   if(['','ui.js','icon.svg'].includes(action))
-    return route.fulfill({path:path.join(__dirname,'../ui',action||'ui.html')})
-   if(action==='status')return route.fulfill({json:{busy:false,log:[],run:'test'}})
-   if(action==='pdf')return route.fulfill({body:'%PDF-synthetic'})
-   console.log(JSON.stringify([action,route.request().postDataJSON()]))
-   const reply=await replies.next()
-   await route.fulfill({json:JSON.parse(reply.value)})
-  })
-  await p.goto('http://receipt.test/#'+'0'.repeat(64))
-  await p.click('[data-number] >> nth=0')
-  await p.click('#numberPair')
-  async function readBoth(){
-   await p.click('[data-source="0"]')
-   await p.click('[data-source="1"]')
-  }
-  await readBoth()
-  await p.click('button[value="fill"]')
-  await p.waitForSelector('button[value="archive"]')
-  await p.click('dialog button[value=""]')
-  assert.equal(await p.locator('[data-number]').count(),0)
-  assert.equal(await p.locator('[data-duplicate-review]').count(),2)
-  for(const n of [2,3]){
-   await p.selectOption('#issue','manualNumber')
-   await p.locator('tr').filter({hasText:'1000'+n}).locator('[data-number]').click()
-   await p.fill('#numberValue','A-10'+n)
-   await p.click('#numberSave')
-   await p.waitForFunction(value=>!busy&&state.rows.some(r=>r.receipt===value),'A-10'+n)
-  }
-  await p.reload()
-  await p.click('[data-duplicate-review] >> nth=0')
-  await readBoth()
-  await p.click('button[value="archive"]')
-  await p.waitForFunction(()=>!busy&&!qualityWork&&state.rows.length===6)
-  assert.equal(await p.locator('[data-duplicate-review]').count(),0)
-  for(const action of ['delta','full']){
-   await p.evaluate(async action=>{
-    await api(action)
-    await refresh()
-    while(qualityWork)await qualityWork
-   },action)
-   assert.deepEqual(await p.evaluate(()=>state.rows.map(r=>r.receipt).sort()),
-    ['0017','10004','10005','10006','A-102','A-103'])
-  }
-  assert.deepEqual(errors,[])
- }finally{process.stdin.destroy()}
-}
-
-
-async function quality(browser, origin){
+// Use the real loopback handler, dispatcher, workbooks and source PDF routes.
+async function correction(browser,origin){
  const context=await browser.newContext()
- const main=await context.newPage(), other=await context.newPage()
- const errors=[]
- for(const page of [main,other]){
-  page.setDefaultTimeout(25000)
-  page.on('pageerror',err=>errors.push(err.message))
-  await page.clock.setFixedTime(new Date('2025-04-01T12:00:00Z'))
- }
- const control=(options={})=>context.request.post(origin+'/test-control',{
-  headers:{Origin:origin,'X-Local':'0'.repeat(64)},data:{year:2025,...options}
- }).then(r=>r.json())
- const until=async test=>{
-  for(let n=0;n<400;n++){
-   if(await test())return
-   await new Promise(resolve=>setTimeout(resolve,50))
+ const p=await context.newPage()
+ p.setDefaultTimeout(20000)
+ const requests=[],errors=[]
+ context.on('request',r=>{if(r.method()==='POST')requests.push(new URL(r.url()).pathname)})
+ p.on('dialog',d=>d.accept())
+ p.on('pageerror',err=>errors.push(err.message))
+ await p.clock.setFixedTime(new Date('2025-04-01T12:00:00Z'))
+ const launch=origin+'/#'+'0'.repeat(64)
+ const displayed=(year)=>p.waitForFunction(year=>+displayedYear===year&&!viewLoad,year)
+ const missing=p.getByRole('button',{name:'השלמת מספר',exact:true})
+ step='installed launch'
+ await p.goto(launch)
+ await displayed(2025)
+ assert.equal(await missing.count(),2)
+ assert.equal(await p.locator('[data-duplicate-review]').count(),0)
+ assert.deepEqual(requests.filter(a=>a!=='/status'),['/view'])
+ step='installed year navigation'
+ await p.selectOption('#year','2024')
+ await displayed(2024)
+ await p.selectOption('#year','2025')
+ await displayed(2025)
+ step='installed filters and refresh'
+ await p.click('#n-report')
+ await p.click('#n-review')
+ await p.click('#n-home')
+ await p.selectOption('#issue','missing')
+ assert.equal(await p.locator('#receipts tbody tr').count(),2)
+ await p.fill('#query','no match')
+ assert.equal(await p.locator('#receipts tbody tr').count(),0)
+ await p.fill('#query','')
+ await p.evaluate(async()=>{window.dispatchEvent(new Event('focus'));if(viewLoad)await viewLoad.promise})
+ await p.evaluate(()=>poll())
+ await p.click('#refresh')
+ await displayed(2025)
+ assert.equal(await missing.count(),2)
+ assert(!requests.some(a=>a==='/quality'||a==='/history-preview'||a==='/number-preview'||a==='/duplicate-preview'))
+
+ step='installed focused number preview'
+ await missing.first().click()
+ assert.equal(await p.inputValue('#numberValue'),'0017')
+ assert.equal(requests.filter(a=>a==='/number-preview').length,1)
+ assert(!requests.includes('/duplicate-preview'))
+ step='installed pair comparison'
+ await p.click('#numberPair')
+ async function readBoth(choice){
+  const action=p.locator('button[value="'+choice+'"]')
+  assert(await action.isDisabled())
+  for(const i of [0,1]){
+   const received=p.waitForResponse(r=>r.url()===origin+'/pdf')
+   const opened=p.waitForEvent('popup')
+   await p.locator('[data-source="'+i+'"]').click()
+   const source=await received
+   assert(source.ok())
+   assert((await source.body()).toString('ascii',0,5)==='%PDF-')
+   await (await opened).close()
   }
-  assert.fail('Timed out waiting for dispatcher or browser')
+  await action.click()
  }
- const launch=page=>page.goto(origin+'/#'+'0'.repeat(64))
- const ready=page=>page.waitForSelector('[data-number]')
- let busyReplies=0
- other.on('response',r=>{if(r.url().endsWith('/quality')&&!r.ok())busyReplies++})
- await control({pause:true})
- await launch(main)
- await until(async()=>{const r=await control();return r.gate&&r.calls.length===1})
- await launch(other)
- await until(()=>busyReplies===1)
- const baseline=process.env.RECEIPT_QUALITY_BASELINE
- if(baseline){
-  await other.waitForFunction(()=>document.querySelector('#message').textContent.includes('מתבצעת פעולה אחרת'))
-  await control({resume:true})
-  await ready(main)
-  assert.equal(await other.locator('[data-number]').count(),0)
-  assert((await other.innerText('#message')).includes('בדיקת האיכות לא הושלמה'))
-  console.log('BASELINE REPRODUCED: second tab received dispatcher busy, warning persisted, corrections unavailable')
-  return
+ step='installed pair PDF verification and fill'
+ await readBoth('fill')
+ await p.waitForSelector('button[value="archive"]')
+ await p.click('dialog button[value=""]')
+ await p.waitForFunction(()=>!busy)
+ assert.equal(await missing.count(),0)
+ assert.equal(requests.filter(a=>a==='/duplicate-approve').length,1)
+ await p.selectOption('#issue','')
+ assert.equal(await p.locator('#receipts tbody tr').count(),7)
+ assert.equal(await p.locator('[data-duplicate-review]').count(),2)
+
+ step='installed unrelated corrections'
+ for(const n of [2,3]){
+  const before=requests.filter(a=>a==='/duplicate-preview').length
+  await p.selectOption('#issue','manualNumber')
+  await p.locator('tr').filter({hasText:'1000'+n}).locator('[data-number]').click()
+  await p.fill('#numberValue','A-10'+n)
+  await p.click('#numberSave')
+  await p.waitForFunction(value=>!busy&&state.rows.some(r=>r.receipt===value),'A-10'+n)
+  assert.equal(requests.filter(a=>a==='/duplicate-preview').length,before)
  }
- // A competing tab starts with a busy response and recovers without a click.
- await control({resume:true})
- await Promise.all([ready(main),ready(other)])
- assert.deepEqual((await control()).calls,[2025])
- assert.equal(await other.innerText('#message'),'Unrelated report warning')
- console.log('PASS actual dispatcher contention and automatic recovery')
-
- await other.reload()
- await ready(other)
- const cdp=await context.newCDPSession(other)
- await Promise.all([other.waitForEvent('load'),cdp.send('Page.reload',{ignoreCache:true})])
- await ready(other)
- const popup=other.waitForEvent('popup')
- await other.click('[data-pdf]')
- await (await popup).close()
- await other.bringToFront()
- await other.evaluate(async()=>{window.dispatchEvent(new Event('focus'));if(viewLoad)await viewLoad.promise})
- await ready(other)
- assert.deepEqual((await control()).calls,[2025])
- console.log('PASS reload, hard reload, PDF and focus reuse')
-
- // Keep the dispatcher busy while the user selects another year and navigates back.
- await control({pause:true})
- await main.click('#refresh')
- await until(async()=>{const r=await control();return r.gate&&r.calls.length===2})
- await main.click('#refresh')
- await until(()=>main.evaluate(()=>!viewLoad))
- assert.deepEqual((await control()).calls,[2025,2025])
- await main.selectOption('#year','2024')
- await main.click('#n-report')
- await main.click('#n-home')
- await control({resume:true})
- await main.waitForFunction(()=>state?.rows[0]?.issues?.[0]?.edit_token==='2024.1')
- assert.equal(await main.inputValue('#year'),'2024')
- assert.deepEqual((await control()).calls,[2025,2025,2024])
- console.log('PASS year and navigation changes during an active inspection')
-
- // Delay delivery until another publication exists, after the dispatcher released its gate.
- let release
- const hold=new Promise(resolve=>{release=resolve})
- let held=false
- await main.route('**/quality',async route=>{
-  const reply=await route.fetch()
-  held=true
-  await hold
-  await route.fulfill({response:reply})
- },{times:1})
- await main.click('#refresh')
- await until(()=>held)
- await control({publish:true})
- release()
- await main.waitForFunction(()=>state?.rows[0]?.issues?.[0]?.edit_token==='2024.2')
- assert.equal(await main.evaluate(()=>state.revision),'2024.2')
- // A revision change before admission to the gate must recover as well.
- held=false
- const admission=new Promise(resolve=>{release=resolve})
- await main.route('**/quality',async route=>{
-  held=true
-  await admission
-  await route.continue()
- },{times:1})
- await main.click('#refresh')
- await until(()=>held)
- await control({publish:true})
- release()
- await main.waitForFunction(()=>state?.rows[0]?.issues?.[0]?.edit_token==='2024.3')
- assert(await main.locator('#qualityWarning').isHidden())
- console.log('PASS delayed and rejected inspection results after publication revision')
-
- // A refresh after publication must supersede a passive view request started before it.
- held=false
- const oldView=new Promise(resolve=>{release=resolve})
- await main.route('**/view',async route=>{
-  const reply=await route.fetch()
-  held=true
-  await oldView
-  await route.fulfill({response:reply})
- },{times:1})
- const oldRefresh=main.evaluate(()=>refresh(true))
- await until(()=>held)
- await control({publish:true})
- await main.evaluate(()=>refresh())
- release()
- await oldRefresh
- await main.waitForFunction(()=>state?.rows[0]?.issues?.[0]?.edit_token==='2024.4')
- console.log('PASS a fresh load supersedes a delayed passive view')
-
- await control({failure:true})
- const beforeFailure=(await control()).calls.length
- await main.click('#refresh')
- await main.waitForFunction(()=>document.querySelector('#qualityWarning').textContent.includes('Synthetic inspection failure'))
- assert.equal((await control()).calls.length,beforeFailure+1)
- assert.equal(await main.innerText('#message'),'Unrelated report warning')
- await control({failure:false})
- await main.evaluate(()=>message('Unrelated correction message',true))
- await main.click('#refresh')
- await ready(main)
- assert(await main.locator('#qualityWarning').isHidden())
- assert.equal(await main.innerText('#message'),'Unrelated correction message')
- console.log('PASS genuine error remains visible, success clears only quality warning')
-
- const beforeBusy=(await control()).calls.length
- await control({pause:true})
- await main.click('#refresh')
- await until(async()=>{const r=await control();return r.gate&&r.calls.length===beforeBusy+1})
- let saves=0
- other.on('request',r=>{if(r.url().endsWith('/number-save'))saves++})
- const saveError=await other.evaluate(()=>api('number-save').catch(error=>error.message))
- assert.match(saveError,/מתבצעת פעולה אחרת/)
- const failedAttempts=busyReplies
- await other.click('#refresh')
- await other.waitForFunction(()=>document.querySelector('#qualityWarning').textContent.includes('מתבצעת פעולה אחרת'))
- assert.equal(busyReplies-failedAttempts,7)
- assert.equal(saves,1)
- assert.equal((await control()).calls.length,beforeBusy+1)
- await control({resume:true})
- await ready(main)
- console.log('PASS bounded busy retries and a single mutation attempt')
+ step='installed explicit archive approval'
+ await p.reload()
+ await displayed(2025)
+ await p.locator('[data-duplicate-review]').first().click()
+ await readBoth('archive')
+ await p.waitForFunction(()=>!busy&&state.rows.length===6)
+ assert.equal(await p.locator('[data-duplicate-review]').count(),0)
+ assert.equal(await p.locator('[data-number]').count(),0)
+ assert.deepEqual(await p.evaluate(()=>state.rows.map(r=>r.receipt).sort()),
+  ['0017','10004','10005','10006','A-102','A-103'])
+ assert.equal(requests.filter(a=>a==='/quality'||a==='/history-preview').length,0)
  assert.deepEqual(errors,[])
+ await context.close()
 }

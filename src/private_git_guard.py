@@ -221,7 +221,7 @@ REVIEWED_SYNTHETIC_SOURCES.update({
     'ui-tests/test_hardening.py': {'d8db98761059457aa0ee8f33b47e782350999588abc3d2760d42a91afa9d6987'},
 })
 # Only named UI entry points pass into normal text inspection.
-UI_TEXT_PATHS = frozenset(('ui-tests/browser.cjs', 'ui/icon.svg', 'ui/install.cmd', 'ui/run.cmd', 'ui/start.cmd', 'ui/ui.html', 'ui/ui.js'))
+UI_TEXT_PATHS = frozenset(('ui-tests/browser.cjs', 'ui-tests/profile_receipt_ui.cjs', 'ui/icon.svg', 'ui/install.cmd', 'ui/run.cmd', 'ui/start.cmd', 'ui/ui.html', 'ui/ui.js'))
 
 # v0.1.1-beta reviewed schema sources and offline fixtures. Keep historical pins.
 REVIEWED_SYNTHETIC_SOURCES.setdefault('ui-tests/browser.cjs', set()).add('4c3cc3ae83596c74eb71652be7c1b95be0ce28e2b0cf1a7344c74758b215d8df')
@@ -344,6 +344,16 @@ REVIEWED_SYNTHETIC_SOURCES.setdefault('ui-tests/browser.cjs', set()).add('d7a4d5
 REVIEWED_SYNTHETIC_SOURCES.setdefault('ui/src/delta_reconcile.py', set()).add('7b00f6410dc9439af9e10a5143e86322925becfeecdb0734913c9f256114e33d')
 REVIEWED_SYNTHETIC_SOURCES.setdefault('ui/ui.js', set()).add('9784bab6340a8fb235d47e098181d8d376f2f7c31e1869b58412f53f340ac23c')
 REVIEWED_SYNTHETIC_SOURCES.setdefault('ui/web_ui.py', set()).add('1a18760dea035eae413045be14de74da4c000d30016eb3d81df8a0970836de7d')
+
+
+# Published receipt view and synthetic correction and timing fixtures.
+REVIEWED_SYNTHETIC_SOURCES.setdefault('ui/ui.js', set()).add('b5548b4033724ce76af84a45d5479052c8638b0694a972a72a9ca006c9bcaab8')
+REVIEWED_SYNTHETIC_SOURCES.setdefault('ui/web_ui.py', set()).add('37af234d001b6b27f1a21465c249f441ee4b0f7e51d04b9beb6a0f938a86faac')
+REVIEWED_SYNTHETIC_SOURCES.setdefault('ui/src/delta_reconcile.py', set()).add('5542ab74401a7c54490db08c9201d3d3f6dc26e67d9bb5013c75b55b77f2d9fc')
+REVIEWED_SYNTHETIC_SOURCES.setdefault('ui/src/historical_review.py', set()).add('2cb4c1ee4726ead6cb6dd5fd894baf54de31955c054cf6ceef6e628dcd2e02fe')
+REVIEWED_SYNTHETIC_SOURCES.setdefault('ui-tests/browser.cjs', set()).add('e1512fb1e74a1d1587bca15c160b54f5377fe79a11fad57f1b10713e1bd919f4')
+REVIEWED_SYNTHETIC_SOURCES.setdefault('ui-tests/test_delta_reissue_product.py', set()).add('b5166a3bf18ff6e3cae26d0c2985c6b87ac9c490807ad1058373322779bfb707')
+REVIEWED_SYNTHETIC_SOURCES.setdefault('ui-tests/profile_receipt_ui.py', set()).add('8939e48423d0f7e4ceabb5a7f845689b3ae8805147edaa6dac2673ccc3708837')
 
 
 def _marker(text):

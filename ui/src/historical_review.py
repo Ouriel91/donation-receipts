@@ -65,6 +65,11 @@ def correction_error(exc):
         'historical_approval': 'המספר מוגן באישור היסטורי.',
         'manual_override': 'תיקון סכום או תאריך מוגן.',
         'protected_cells': 'ערכים מוגנים או שורה שאינה בניהול היישום.',
+        'source_path_or_hash': 'קובץ המקור חסר, השתנה או משויך לכמה נתיבים.',
+        'ownership_mismatch': 'לא ניתן לשייך את קובץ המקור לקבלה באופן חד־משמעי.',
+        'unreadable_pdf': 'לא ניתן לקרוא את קובץ המקור.',
+        'missing_source': 'לא ניתן לאמת את קובץ המקור.',
+        'ambiguous': 'נמצאו מספרי קבלה סותרים במקור.',
         'Protected decision': 'המספר מוגן או שאין אימות מספיק במקור.',
         'Group review required': 'נדרשת בדיקת קבוצת מקורות בדוחות וייצוא.',
         'Resolve pending decisions first': 'השלימו החלטות ממתינות במרכז הבדיקה.',
@@ -242,7 +247,7 @@ def duplicate_keys(active, coords, excluded, entries, state, counts):
     return affected
 
 
-def inspect_book(scope, account, year, wb, entries, rows, state, queue, fingerprint, target=None, *, quality=False):
+def inspect_book(scope, account, year, wb, entries, rows, state, queue, fingerprint, targets=(), *, quality=False):
     from src.manual_exclusion import excluded_publications
     cache = OrganizationCache(scope.registry)
     owners = Counter(sha for entry in entries.values() for sha in entry['documents'])
@@ -255,11 +260,11 @@ def inspect_book(scope, account, year, wb, entries, rows, state, queue, fingerpr
                and (account == 'manual' or wb[INDEX]['D1'].value == 'Full report layout v1'))
     reserved = {pair[role] for pair in state.get('reviewed_oc_pairs', {}).values()
                 for role in ('original', 'copy')}
-    duplicates = set() if target else duplicate_keys(active, coords, excluded, entries, state, counts)
+    duplicates = set() if targets else duplicate_keys(active, coords, excluded, entries, state, counts)
     other_rows = None
     for coord, (ws, n) in active.items():
         key = coords.get(coord)
-        if key in excluded or (target and key != target):
+        if key in excluded or (targets and key not in targets):
             continue
         counts['active'] += 1
         result = _inspect(scope, account, year, state, queue, entries.get(key, {}), key, owners, ws, n, cache)
@@ -323,6 +328,6 @@ def inspect_book(scope, account, year, wb, entries, rows, state, queue, fingerpr
             counts['actionable'] += 1
         if quality and result.get('block'):
             result['explanation'] = correction_error(ValueError(result['block']))
-        if quality or result['actionable'] or result['issues'] or (target and key == target):
+        if quality or result['actionable'] or result['issues'] or key in targets:
             details.append(result)
     return dict(account=account, year=year, counts=dict(counts), rows=details), offers

@@ -275,7 +275,8 @@ def test_lone_role_requires_complementary_reporting(tax):
                                       not os.environ.get('RECEIPT_BROWSER'), reason='requires Playwright'))])
 def test_installed_patterns(env, monkeypatch, case):
     import web_ui
-    from src.delta_reconcile import audit
+    from src.delta_reconcile import audit, reconcile
+    from src.historical_review import installation
     from src.sync import publish
     base, registry, provider, _ = env
     monkeypatch.setenv('DONATION_RECEIPTS_REGISTRY_ROOT', str(registry))
@@ -292,25 +293,46 @@ def test_installed_patterns(env, monkeypatch, case):
     def delta():
         run_delta(**args, provider=provider, manifest_path=user.manifest, now=NOW, year=year)
     plain = test_sync.synthetic_text
-    monkeypatch.setattr(test_sync, 'synthetic_text', lambda raw: plain(raw).replace('קבלה מס \n', 'קבלה\n') +
-                        ('אישור דיווח: 456789\n' if json.loads(raw)['variant']=='reported' else ''))
-    originals = []
+    def contents(raw):
+        return bytes.fromhex(raw.rsplit(b'\n%fixture:', 1)[1].decode()) if case == 'browser' else raw
+
+    monkeypatch.setattr(test_sync, 'synthetic_text', lambda raw: plain(contents(raw)).replace('קבלה מס \n', 'קבלה\n') +
+                        ('אישור דיווח: 456789\n' if json.loads(contents(raw))['variant']=='reported' else ''))
+    if case == 'browser':
+        monkeypatch.setattr('src.pdf_donation_validator.extract_text_from_pdf_bytes',
+                            lambda raw: test_sync.synthetic_text(raw))
+    originals, messages, attachments = [], [], {}
     for i in range(2, positions[-1]+1):
         target = i in positions
         number = ('' if incomplete else '12345') if target else str(10000+i)
         day = 15 if target and case != 'standalone' else i
         raw = document(number, date=f'{day:02}/{month}/{year}',
                        variant='reported' if not incomplete and i==5 else str(i))
+        if case == 'browser':
+            import pymupdf
+            with pymupdf.open() as pdf:
+                pdf.new_page().insert_text((50, 50), 'Synthetic receipt')
+                raw = pdf.tobytes() + b'\n%fixture:' + raw.hex().encode()
         mail(provider, raw, msg=str(i))
         if target:
             originals.append(raw)
             stem = 'Alpha123XYZ_AB123456' if i==2 or case=='same' else 'Bravo456ABC_XY654321'
             name = f'Synthetic_ABC_12345_12345{i}.pdf' if incomplete else stem+('o.pdf' if i==2 else 'c.pdf')
             provider.fetch_emails.return_value[0]['attachments'][0]['filename'] = name
+        if case == 'browser':
+            message, = provider.fetch_emails.return_value
+            message['attachments'][0]['attachment_id'] = str(i)
+            messages.append(message)
+            attachments[str(i)] = raw
+            continue
         with monkeypatch.context() as old:
             if not incomplete and i==5:
                 old.setattr("src.sync_workbook._verified_identity_pairs", lambda *a, **kw: {})
             delta()
+    if case == 'browser':
+        provider.fetch_emails.return_value = messages
+        provider.download_attachment.side_effect = lambda message_id, attachment_id: attachments[attachment_id]
+        delta()
     path = annual_report(user.reports, 'primary', year)
     with closing(load(path)) as wb:
         entries, rows = managed_rows(wb)
@@ -347,7 +369,7 @@ def test_installed_patterns(env, monkeypatch, case):
         assert {'0017','AB-0018/2'} <= {r['receipt'] for r in web_ui.snapshot(year)['rows']}
         return
     if case in ('browser', 'history', 'fill', 'standalone'):
-        monkeypatch.setattr(test_sync, 'synthetic_text', lambda raw: plain(raw).replace(
+        monkeypatch.setattr(test_sync, 'synthetic_text', lambda raw: plain(contents(raw)).replace(
             'קבלה מס \n', "תרומה - מס' קבלה : " + (
                 '0018' if case == 'standalone' and raw == originals[1] else '0017') + '\n'))
         delta()
@@ -359,27 +381,37 @@ def test_installed_patterns(env, monkeypatch, case):
     request = dict(account='primary', year=year)
     if case == 'browser':
         import subprocess
-        with subprocess.Popen(['node', str(Path(__file__).with_name('browser.cjs')), '--correction'],
-                              stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True) as browser:
-            for line in browser.stdout:
-                action, payload = json.loads(line)
-                if action in ('delta', 'full'):
-                    if action == 'delta':
-                        delta()
-                    else:
-                        publish(**args, year=year, full_report=True)
-                    run_combined(user, year)
-                    result = {}
-                else:
-                    assert action in {'view', 'quality', 'number-preview', 'history-fill', 'number-save',
-                                      'duplicate-preview', 'duplicate-approve'}
-                    result = web_ui.dispatch(action, payload)
-                print(json.dumps(result), file=browser.stdin, flush=True)
-            assert browser.wait(timeout=10) == 0
+        from http.server import ThreadingHTTPServer
+        from threading import Thread
+        from src import historical_review
+
+        def forbidden(*args, **kwargs):
+            pytest.fail('The browser must not run a historical audit')
+        monkeypatch.setattr(historical_review, 'installation', forbidden)
+        monkeypatch.setattr(web_ui, 'key', '0' * 64)
+        with ThreadingHTTPServer(('127.0.0.1', 0), web_ui.Request) as server:
+            host = f'127.0.0.1:{server.server_port}'
+            monkeypatch.setattr(web_ui, 'HOST', host)
+            origin = f'http://{host}'
+            monkeypatch.setattr(web_ui, 'ORIGIN', origin)
+            thread = Thread(target=server.serve_forever)
+            thread.start()
+            try:
+                subprocess.run(['node', str(Path(__file__).with_name('browser.cjs')), '--correction', origin],
+                               check=True, timeout=180)
+            finally:
+                server.shutdown()
+                thread.join()
+        for republish in (delta, lambda: publish(**args, year=year, full_report=True)):
+            republish()
+            run_combined(user, year)
+            assert sorted(r['receipt'] for r in web_ui.snapshot(year)['rows']) == [
+                '0017', '10004', '10005', '10006', 'A-102', 'A-103']
+        assert set(originals) <= {p.read_bytes() for p in user.receipts.rglob('*.pdf')}
         return
     if case in ('history', 'standalone'):
         before = path.read_bytes()
-        group, = web_ui.dispatch('history-preview', request)
+        group, = installation(user)
         assert group['counts']['recoverable'] == 2
         assert group['counts']['actionable'] >= 2
         if case == 'history':
@@ -387,10 +419,10 @@ def test_installed_patterns(env, monkeypatch, case):
             assert group['counts']['duplicate_rows'] == 2
         assert before == path.read_bytes()
         tokens = [r['token'] for r in group['rows'] if r.get('token')]
-        with pytest.raises(web_ui.Notice):
-            web_ui.dispatch('history-fill', dict(request, tokens=[]))
+        with pytest.raises(ValueError):
+            reconcile(user, 'primary', year, historical=['0' * 64])
         if case == 'standalone':
-            result = web_ui.dispatch('history-fill', dict(request, tokens=tokens))
+            result = reconcile(user, 'primary', year, historical=tokens)
             assert not result['removed']
             delta()
             publish(**args, year=year, full_report=True)
@@ -405,9 +437,9 @@ def test_installed_patterns(env, monkeypatch, case):
         offer = web_ui.dispatch('number-preview', dict(year=year, id=selected['id'], revision=view['revision']))
         assert offer['suggestion'] == '0017' and offer['token'] in tokens
         tokens.sort(key=lambda t: t != offer['token'])
-        web_ui.dispatch('history-fill', dict(request, tokens=tokens[:1]))
+        reconcile(user, 'primary', year, historical=tokens[:1])
         with pytest.raises(web_ui.Notice, match='התיישנה'):
-            web_ui.dispatch('history-fill', dict(request, tokens=tokens[1:]))
+            reconcile(user, 'primary', year, historical=tokens[1:])
         with closing(load(path)) as wb:
             _, rows = managed_rows(wb)
             assert len(rows) == 7
@@ -427,7 +459,7 @@ def test_installed_patterns(env, monkeypatch, case):
             token = web_ui.dispatch('number-preview', edit)['edit_token']
             web_ui.dispatch('number-save', dict(edit, token=token, value=value))
             assert web_ui.dispatch('duplicate-preview', request)['removed'] == 1
-            group, = web_ui.dispatch('quality', dict(year=year))
+            group, = installation(user, selected_year=year)
             locked = next(r for r in group['rows'] if r['publication'] == unrelated['sources'][0][1])
             assert 'edit_token' not in locked and 'החלטה קודמת' in locked['explanation']
         from src.sync_state import SyncError
@@ -517,6 +549,7 @@ def test_distinct_audit_requires_same_review():
 def test_manual_history(scope, monkeypatch, human):
     import web_ui
     from src.manual_receipts import run_manual
+    from src.historical_review import installation
     from src.receipt_metadata_extractor import ReceiptMetadata
     from test_review_phase3 import NUMBER, NAME
     source = scope.receipts / 'manual' / '2023' / '02_February' / 'sample.pdf'
@@ -539,22 +572,20 @@ def test_manual_history(scope, monkeypatch, human):
     number = '0034'
     for engine in ('extract_text_from_pdf', 'extract_text_from_pdf_pymupdf'):
         monkeypatch.setattr('src.receipt_summary.' + engine, lambda path: 'קבלה מס 0034')
-    req = dict(year=2023, account='manual')
-    group, = web_ui.dispatch('history-preview', req)
+    group, = installation(scope)
     assert group['counts'].get('recoverable') == 1, group
     offer, = group['rows']
-    if human:
-        view = web_ui.snapshot(2023)
-        request = dict(year=2023, id=view['rows'][0]['id'], revision=view['revision'])
-        proposal = web_ui.dispatch('number-preview', request)
-        result = web_ui.dispatch('number-save', dict(request, token=proposal['edit_token'], value='0035'))
-    else:
-        result = web_ui.dispatch('history-fill', dict(req, tokens=[offer['token']]))
+    view = web_ui.snapshot(2023)
+    request = dict(year=2023, id=view['rows'][0]['id'], revision=view['revision'])
+    proposal = web_ui.dispatch('number-preview', request)
+    assert proposal['suggestion'] == number and proposal['token'] == offer['token']
+    token, value = (proposal['edit_token'], '0035') if human else (proposal['token'], number)
+    result = web_ui.dispatch('number-save', dict(request, token=token, value=value))
     assert not result['removed']
     for name in ('manual-intake.json', 'sync-manual.json'):
         item, = json.loads((scope.runtime / name).read_bytes())['documents'].values()
         assert item['metadata']['receipt_number'] == ('0035' if human else number)
-    assert web_ui.dispatch('history-preview', req)[0]['counts'].get('missing', 0) == 0
+    assert installation(scope)[0]['counts'].get('missing', 0) == 0
 
 
 @pytest.mark.parametrize('registration,name,issue', [
