@@ -253,7 +253,7 @@ def test_lone_role_requires_complementary_reporting(tax):
     assert _reissue_name_check([[Path('123O.pdf')], [Path('plain.pdf')]], records) == 'RESERVED_OC'
 
 
-@pytest.mark.parametrize('case', ['same', 'different', 'distinct', 'duplicate'])
+@pytest.mark.parametrize('case', ['same', 'different', 'distinct', 'duplicate', 'fill'])
 def test_installed_patterns(env, monkeypatch, case):
     import web_ui
     from src.delta_reconcile import audit
@@ -265,7 +265,7 @@ def test_installed_patterns(env, monkeypatch, case):
     user.configure('primary', 'alpha@example.test')
     provider.account_dir = user.account('primary')
     monkeypatch.setattr(web_ui, 'scope', user)
-    incomplete = case in ('distinct', 'duplicate')
+    incomplete = case in ('distinct', 'duplicate', 'fill')
     year, month, positions = (2025, '03', (7, 8)) if incomplete else (2026, '12', (2, 5))
     args = dict(accounts_dir=user.accounts, receipts_dir=user.receipts, reports_dir=user.reports,
                 account='primary', root=user.runtime, public_registry=user.registry, user=user.user,
@@ -297,6 +297,9 @@ def test_installed_patterns(env, monkeypatch, case):
         entries, rows = managed_rows(wb)
         assert sorted(n for ws,n in rows.values() if metadata(ws,n).receipt_number in ('','12345')) == list(positions)
     run_combined(user, year)
+    if case == 'fill':
+        monkeypatch.setattr(test_sync, 'synthetic_text', lambda raw: plain(raw).replace(
+            'קבלה מס \n', "תרומה - מס' קבלה : 0017\n"))
     request = dict(account='primary', year=year)
     counts = audit(user, web_ui.snapshot)['years'][year]
     preview = web_ui.dispatch('duplicate-preview', request)
@@ -308,6 +311,26 @@ def test_installed_patterns(env, monkeypatch, case):
         preview = web_ui.dispatch('duplicate-preview', request)
     else:
         assert counts['verified'] == counts['CONTENT_REISSUE'] == 1, dict(counts)
+    if case == 'fill':
+        assert candidate['number'] == '0017' and not preview['removed']
+        before = path.read_bytes()
+        with monkeypatch.context() as changed:
+            changed.setattr(test_sync, 'synthetic_text', lambda raw: plain(raw).replace(
+                'קבלה מס \n', "תרומה - מס' קבלה : " + ('0017' if raw == originals[0] else '0018') + '\n'))
+            assert web_ui.dispatch('duplicate-preview', dict(account='primary', year=year)) == {'removed': 0}
+            with pytest.raises(web_ui.Notice):
+                web_ui.dispatch('duplicate-approve', dict(request, approval=preview['approval']))
+        assert path.read_bytes() == before
+        web_ui.dispatch('duplicate-approve', dict(request, approval=preview['approval']))
+        with pytest.raises(web_ui.Notice):
+            web_ui.dispatch('duplicate-approve', dict(request, approval=preview['approval']))
+        corrected = audit(user, web_ui.snapshot)['years'][year]
+        assert corrected['ACCOUNT_ROWS'] == corrected['COMBINED_ROWS'] == corrected['UI_ROWS'] == 7
+        with closing(load(path)) as wb:
+            _, rows = managed_rows(wb)
+            assert sum(metadata(*r).receipt_number == '0017' for r in rows.values()) == 2
+        request = dict(account='primary', year=year)
+        preview = web_ui.dispatch('duplicate-preview', request)
     assert preview['removed'] == int(case!='distinct')
     before = path.read_bytes()
     pdf = next(p for p in user.receipts.rglob('*.pdf') if p.read_bytes()==originals[0])

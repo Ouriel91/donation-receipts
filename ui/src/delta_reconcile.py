@@ -44,6 +44,7 @@ def _review_pairs(wb, rows, entries, state, queue, base, year, fingerprint):
     from src.delta_sync import all_rows
     from src.receipt_deduplication import _identity, _consistent_optional_fields, consolidate_receipts
     from src.receipt_summary import _extract_row
+    from src.receipt_metadata_extractor import IDENTIFIER_REVIEW_NOTES
     from src.report_layout import _report_field_columns
     from src.sync_state import document_paths, effective_metadata
     from src.sync_workbook import COLUMN_HEADERS_HE, receipt_source_evidence
@@ -93,12 +94,20 @@ def _review_pairs(wb, rows, entries, state, queue, base, year, fingerprint):
             return
         fresh = _extract_row(paths[0], base.name, None, year)
         proof = receipt_source_evidence(paths[0], fresh)
-        if (proof['sha256'] != sha or proof['receipt_numbers'] or proof['multiple_amounts']
+        number = fresh.receipt_number
+        if (proof['sha256'] != sha or proof['multiple_amounts']
+                or proof['receipt_numbers'] != ([number] if number else [])
+                or any(note in fresh.notes for note in IDENTIFIER_REVIEW_NOTES.values())
                 or 'תאריך מתוך שם הקובץ' in fresh.notes):
             return
         for meta in (fresh, effective_metadata(item)):
-            if (_identity(meta) != core or meta.tax_report_number or meta.donor_id != published.donor_id):
+            expected = (core[0], number or None, *core[2:]) if meta is fresh else core
+            if (_identity(meta) != expected or meta.tax_report_number or meta.donor_id != published.donor_id):
                 return
+        if number and (ws.cell(n, cols['receipt_number']).value not in (None, '')
+                       or any(source.get('metadata', {}).get('receipt_number')
+                              for source in (item, queued or {}))):
+            return
         return sha, fresh
 
     order = {ws.title: i for i, ws in enumerate(wb)}
@@ -112,8 +121,12 @@ def _review_pairs(wb, rows, entries, state, queue, base, year, fingerprint):
         if not all(sources) or not _consistent_optional_fields([meta for _, meta in sources]):
             continue
         hashes = [sha for sha, _ in sources]
-        token = digest(json.dumps([fingerprint, pair, hashes]).encode())
-        yield token, pair, hashes
+        numbers = {meta.receipt_number for _, meta in sources}
+        if len(numbers) != 1 or len(set(hashes)) != 2:
+            continue
+        number = numbers.pop()
+        token = digest(json.dumps([fingerprint, pair, hashes, number]).encode())
+        yield token, pair, hashes, number
 
 
 def reconcile(scope, account, year, approve=None, *, candidate=None, decision=None):
@@ -151,26 +164,45 @@ def reconcile(scope, account, year, approve=None, *, candidate=None, decision=No
         base = scope.receipts / account
         selected = None
         candidates = []
-        for handle, pair, hashes in _review_pairs(wb, rows, entries, state, queue, base, year, fingerprint):
+        correction = None
+        for handle, pair, hashes, number in _review_pairs(wb, rows, entries, state, queue, base, year, fingerprint):
             candidates.append(dict(token=handle, rows=[previous[k] for k in pair], hashes=hashes))
+            if number:
+                candidates[-1]['number'] = number
             if candidate == handle:
+                correction = number
                 selected = pair
         if candidate is not None or decision is not None:
-            if not selected or decision not in ('distinct', 'duplicate'):
+            if not selected or decision not in (('fill',) if correction else ('distinct', 'duplicate')):
                 raise ValueError('Preview changed')
-        removed = filter_verified_pdf_rows(wb, entries, rows, state, base, year=year,
-                                           confirmed_pair=selected if decision == 'duplicate' else None)
-        if selected:
-            if (removed != int(decision == 'duplicate') or selected[0] not in rows
-                    or (selected[1] in rows) != (decision == 'distinct')):
-                raise ValueError('Preview changed')
-        elif not removed:
-            if approve:
-                raise ValueError('Preview changed')
-            return dict(removed=0, candidates=candidates) if candidates else {'removed': 0}
+        if correction:
+            # Separate publication. Only a later, ordinary duplicate preview can archive.
+            from src.report_layout import _report_field_columns
+            from src.sync_workbook import COLUMN_HEADERS_HE
+            removed = 0
+            for key in selected:
+                ws, n = rows[key]
+                ws.cell(n, _report_field_columns(ws)['receipt_number']).value = correction
+                entries[key]['managed'][COLUMN_HEADERS_HE['receipt_number']] = correction
+                sha, = entries[key]['documents']
+                for catalog in (state, queue):
+                    source = catalog['documents'].get(sha)
+                    if source and source.get('metadata'):
+                        source['metadata']['receipt_number'] = correction
+        else:
+            removed = filter_verified_pdf_rows(wb, entries, rows, state, base, year=year,
+                                               confirmed_pair=selected if decision == 'duplicate' else None)
+            if selected:
+                if (removed != int(decision == 'duplicate') or selected[0] not in rows
+                        or (selected[1] in rows) != (decision == 'distinct')):
+                    raise ValueError('Preview changed')
+            elif not removed:
+                if approve:
+                    raise ValueError('Preview changed')
+                return dict(removed=0, candidates=candidates) if candidates else {'removed': 0}
         changes = []
         amounts = []
-        retained = set(selected) if decision == 'distinct' else set()
+        retained = set(selected) if decision in ('distinct', 'fill') else set()
         for key, entry in entries.items():
             for old in entry.get('historical_publication_ids', []):
                 if old in previous and old not in rows:

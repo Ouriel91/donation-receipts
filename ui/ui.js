@@ -625,8 +625,9 @@ function comparePair(account,pair){
   '<p>תאריך וסכום זהים אינם הוכחה לכפילות. השוו את שני המסמכים. אם אין ודאות השאירו לבדיקה.</p>'+
   pair.rows.map((row,i)=>'<button type="button" data-source="'+i+'">PDF • '+esc(row.join(' '))+'</button>').join('')+
   '<form method="dialog"><button value="">להשאיר לבדיקה</button> '+
+  (pair.number ? '<button disabled value="fill">מילוי מספר קבלה בשתי השורות • '+esc(pair.number)+'</button>' :
   '<button disabled value="distinct">שתי תרומות נפרדות</button> '+
-  '<button disabled value="duplicate">אותה תרומה</button></form></div>'
+  '<button disabled value="duplicate">אותה תרומה</button>')+'</form></div>'
  const seen=new Set()
  for(const button of dialog.querySelectorAll('[data-source]'))button.onclick=guard(async()=>{
   const i=button.dataset.source
@@ -651,6 +652,7 @@ async function previewDuplicates(account){
    for(const pair of plan.candidates||[]){
     const decision=await comparePair(account,pair)
     if(!decision)continue
+    if(decision==='fill' && !confirm('אימתתם בשני מסמכי המקור את מספר הקבלה '+pair.number+'?'))return
     Object.assign(request,{candidate:pair.token,decision})
     plan=await api('duplicate-preview',request)
     break
@@ -658,7 +660,8 @@ async function previewDuplicates(account){
    if(!request.decision)return message('לא בוצע תיקון. עדיין ייתכנו כפילויות לבדיקה.')
   }
   const moves=plan.archive_to_survivor.map(([from,to],i)=>from.join(' ')+' ← '+to.join(' ')+' • '+plan.amounts[i]+' ₪').join('\n')
-  const details=request.decision==='distinct'?'לאשר שמדובר בשתי תרומות נפרדות? שתי השורות יישמרו.':
+  const details=request.decision==='fill'?'למלא את המספר בשתי השורות ולעדכן את הדוח המאוחד ללא איחוד? לאחר מכן הפעילו שוב את בדיקת הכפילויות.':
+   request.decision==='distinct'?'לאשר שמדובר בשתי תרומות נפרדות? שתי השורות יישמרו.':
    ['מספר שורות שיועברו לארכיון: '+plan.removed,moves,
     'קובצי המקור יישמרו והדוח המאוחד יעודכן. לאשר את התיקון?'].join('\n')
   if(!confirm([accountLabel(account),year,details].join('\n')))return

@@ -720,8 +720,35 @@ def institution_amount_candidates(*texts):
     return amounts
 
 
+# Whole donation title only. Both PDF engines can move the apostrophe
+# across a word boundary or move the colon inside the visual heading.
+def _abbreviated_donation_numbers(text, excluded):
+    for line in text.splitlines():
+        for pattern in _ABBREVIATED_DONATION:
+            match = pattern.fullmatch(line.strip())
+            if match and match[1] not in excluded:
+                yield match[1]
+
+
+_DONATION_WORD = r"(?:תרומה|המורת)"
+_RECEIPT_WORD = r"(?:קבלה|הלבק)"
+_ABBR = r"(?:מס|סמ)"
+_QUOTE = r"['׳’]"
+_PREFIX = rf"(?:{_ABBR}\s*{_QUOTE}\s*|{_QUOTE}{_ABBR}\s+){_RECEIPT_WORD}"
+_SUFFIX = rf"{_RECEIPT_WORD}(?:\s*{_QUOTE}\s*{_ABBR}|\s+{_ABBR}{_QUOTE})"
+_SHORT_ID = r"([0-9]{1,8})"
+_ABBREVIATED_DONATION = tuple(re.compile(pattern) for pattern in (
+    rf"{_DONATION_WORD}\s*[-–—]\s*{_PREFIX}\s*:\s*{_SHORT_ID}",
+    rf"{_SHORT_ID}\s*:\s*(?:{_SUFFIX}|{_PREFIX})\s*[-–—]\s*{_DONATION_WORD}",
+    rf"{_DONATION_WORD}\s*[-–—]\s*:\s*{_SUFFIX}\s*{_SHORT_ID}",
+))
+
+
 def _find_receipt_number_in_text(text: str, excluded: set[str] | None = None) -> str | None:
     text = _without_full_tax_fields(text)
+    abbreviated = set(_abbreviated_donation_numbers(text, excluded or set()))
+    if abbreviated:
+        return next(iter(abbreviated)) if len(abbreviated) == 1 else None
     for pat in (_RECEIPT_NUM_LABEL, _RECEIPT_NUM_LABEL_REVERSED, _RECEIPT_NUM_ON_DONATION,
                 _RECEIPT_NUM_ON_DONATION_REVERSED, _RECEIPT_NUM_DONATION,
                 _RECEIPT_NUM_REVERSED, _RECEIPT_NUM_ADJACENT):
@@ -767,6 +794,7 @@ def _number_first_donation_receipts(text, excluded):
 def _additional_receipt_numbers(text: str, excluded: set[str], *, filename=False):
     patterns = (_ADDITIONAL_RECEIPT, _RC_RECEIPT, _RC_RECEIPT_VISUAL)
     if not filename:
+        yield from _abbreviated_donation_numbers(text, excluded)
         patterns += (_DASHED_RECEIPT_LABEL, _VISUAL_MARKED_RECEIPT,
                      _LOGICAL_MARKED_DONATION_RECEIPT, _VISUAL_MARKED_DONATION_RECEIPT)
     for pattern in patterns:
@@ -1012,6 +1040,7 @@ def resolve_identifier_evidence(meta: ReceiptMetadata, *sources: str, tax_layout
     receipt_headings = set()
     for text in texts:
         receipt_text = _without_full_tax_fields(text)
+        explicit_receipts.update(_abbreviated_donation_numbers(receipt_text, receipt_exclusions))
         explicit_receipts.update(_number_first_donation_receipts(receipt_text, receipt_exclusions))
         for pattern in (_RECEIPT_NUM_LABEL, _RECEIPT_NUM_LABEL_REVERSED, _MARKED_DONATION_RECEIPT,
                         _VISUAL_MARKED_DONATION_RECEIPT, _LOGICAL_MARKED_DONATION_RECEIPT,
