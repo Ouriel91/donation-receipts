@@ -307,7 +307,7 @@ def test_installed_patterns(env, monkeypatch, case):
         request.update(candidate=candidate['token'], decision=case)
         preview = web_ui.dispatch('duplicate-preview', request)
     else:
-        assert counts['verified'] == 1, dict(counts)
+        assert counts['verified'] == counts['CONTENT_REISSUE'] == 1, dict(counts)
     assert preview['removed'] == int(case!='distinct')
     before = path.read_bytes()
     pdf = next(p for p in user.receipts.rglob('*.pdf') if p.read_bytes()==originals[0])
@@ -328,3 +328,16 @@ def test_installed_patterns(env, monkeypatch, case):
             assert [r['tax'] for r in web_ui.snapshot(year)['rows']].count('456789')==1
         assert not web_ui.dispatch('duplicate-preview', dict(account='primary',year=year))['removed']
         assert set(originals) <= {p.read_bytes() for p in user.receipts.rglob('*.pdf')}
+
+
+def test_distinct_audit_requires_same_review():
+    from src.delta_reconcile import _confirmed_distinct
+    entries = {'a': {'documents': ['one']}, 'b': {'documents': ['two']}}
+    record = dict(action='distinct', publications=['a', 'b'], pair='first')
+    state = {'documents': {key: {'review_decision': dict(record)} for key in ('one', 'two')}}
+    assert _confirmed_distinct(['b', 'a'], entries, state)
+    state['documents']['two']['review_decision']['pair'] = 'another'
+    assert not _confirmed_distinct(['a', 'b'], entries, state)
+    for item in state['documents'].values():
+        item['review_decision'] = dict(record, publications=['a', 'c'])
+    assert not _confirmed_distinct(['a', 'b'], entries, state)

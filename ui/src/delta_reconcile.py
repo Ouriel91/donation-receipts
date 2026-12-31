@@ -101,9 +101,13 @@ def _review_pairs(wb, rows, entries, state, queue, base, year, fingerprint):
                 return
         return sha, fresh
 
+    order = {ws.title: i for i, ws in enumerate(wb)}
+    reserved = {proof[role] for proof in state.get('reviewed_oc_pairs', {}).values()
+                for role in ('original', 'copy')}
     for pair in groups.values():
-        if len(pair) != 2 or None in pair:
+        if len(pair) != 2 or None in pair or reserved.intersection(pair):
             continue
+        pair.sort(key=lambda key: (order[rows[key][0].title], rows[key][1]))
         sources = [evidence(key) for key in pair]
         if not all(sources) or not _consistent_optional_fields([meta for _, meta in sources]):
             continue
@@ -154,17 +158,16 @@ def reconcile(scope, account, year, approve=None, *, candidate=None, decision=No
         if candidate is not None or decision is not None:
             if not selected or decision not in ('distinct', 'duplicate'):
                 raise ValueError('Preview changed')
-        if decision == 'distinct':
-            removed = 0
-        else:
-            removed = filter_verified_pdf_rows(wb, entries, rows, state, base, year=year,
-                                               confirmed_pair=selected)
-            if selected and (removed != 1 or selected[1] in rows or selected[0] not in rows):
+        removed = filter_verified_pdf_rows(wb, entries, rows, state, base, year=year,
+                                           confirmed_pair=selected if decision == 'duplicate' else None)
+        if selected:
+            if (removed != int(decision == 'duplicate') or selected[0] not in rows
+                    or (selected[1] in rows) != (decision == 'distinct')):
                 raise ValueError('Preview changed')
-            if not removed:
-                if approve:
-                    raise ValueError('Preview changed')
-                return dict(removed=0, candidates=candidates) if candidates else {'removed': 0}
+        elif not removed:
+            if approve:
+                raise ValueError('Preview changed')
+            return dict(removed=0, candidates=candidates) if candidates else {'removed': 0}
         changes = []
         amounts = []
         retained = set(selected) if decision == 'distinct' else set()
@@ -227,6 +230,15 @@ def reconcile(scope, account, year, approve=None, *, candidate=None, decision=No
             raise ValueError('COMBINED pending. Restore the matched snapshot')
         marker.unlink()
         return {'removed': removed, 'combined': result, 'snapshot': backup}
+
+
+def _confirmed_distinct(keys, entries, state):
+    if len(keys) != 2 or any(len(entries.get(key, {}).get('documents', [])) != 1 for key in keys):
+        return False
+    documents = [entries[key]['documents'][0] for key in keys]
+    first, second = [state['documents'].get(sha, {}).get('review_decision', {}) for sha in documents]
+    return (documents[0] != documents[1] and first == second and first.get('action') == 'distinct'
+            and bool(first.get('pair')) and set(first.get('publications', [])) == set(keys))
 
 
 def audit_year(scope, year, accounts, snapshot):
@@ -297,9 +309,7 @@ def audit_year(scope, year, accounts, snapshot):
                     counts[reason] += 1
                     counts['verified' if preferred else 'review'] += 1
             for keys in conflicts.values():
-                if all(key in rows and entries[key]['documents'] and all(
-                        state['documents'].get(doc, {}).get('review_decision', {}).get('action') == 'distinct'
-                        for doc in entries[key]['documents']) for key in keys):
+                if _confirmed_distinct(keys, entries, state):
                     counts['CONFIRMED_DISTINCT'] += 1
                 else:
                     counts['CONFLICT_OR_INCOMPLETE'] += 1
