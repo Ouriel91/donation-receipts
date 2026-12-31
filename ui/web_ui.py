@@ -70,6 +70,10 @@ class Notice(Exception):
     pass
 
 
+class DispatcherBusy(Notice):
+    pass
+
+
 def accounts():
     return _accounts(scope)
 
@@ -1380,12 +1384,14 @@ def work(action, data):
 # A running job may replace reports. Reuse the last displayed snapshot while
 # it runs. No cached view is used by publication, decisions or exports.
 _last_view = {}
+_last_quality = None
 
 
 def invalidate_views():
     # Rotate rather than clear: a late read can finish only into its old generation.
-    global _last_view
+    global _last_view, _last_quality
     _last_view = {}
+    _last_quality = None
 
 
 def read_only(action, data):
@@ -1393,7 +1399,8 @@ def read_only(action, data):
     if action == 'view':
         key = (scope.project,scope.user,year)
         cache = _last_view
-        previous = cache.get(key)
+        verify_quality = data.get('verifyQuality') is True
+        previous = None if verify_quality else cache.get(key)
         if job['busy'] and previous:
             return previous
         try:
@@ -1404,6 +1411,8 @@ def read_only(action, data):
             if previous and job['busy']:
                 return previous
             raise Notice('לא ניתן להציג את הדוח. ' + explain(exc))
+        if verify_quality:
+            return result
         if len(cache)>=6:
             cache.clear()
         cache[key] = result
@@ -1444,6 +1453,34 @@ def correction_notice(exc):
     return Notice(correction_error(exc))
 
 
+def inspect_quality(data):
+    from src.delta_reconcile import check_report_access
+    from src.historical_review import correction_error, installation
+
+    global _last_quality
+    year = year_of(data)
+    if 'revision' not in data:
+        return installation(scope, year)
+    revision = data['revision']
+    check_publication(year, revision)
+    identity = (scope.project, scope.user, year, revision)
+    if (data.get('reuse') is True and _last_quality and _last_quality[0] == identity
+            and time.monotonic() - _last_quality[1] < 30):
+        try:
+            for account, path in files(year).items():
+                if account not in ('combined', '.potential'):
+                    check_report_access(scope, year, path)
+        except (ValueError, OSError) as exc:
+            raise Notice(correction_error(exc)) from None
+        return _last_quality[2]
+    _last_quality = None
+    groups = installation(scope, year)
+    check_publication(year, revision)
+    if groups and not any(group['counts'].get('incomplete') for group in groups):
+        _last_quality = (identity, time.monotonic(), groups)
+    return groups
+
+
 def dispatch(action, data):
     global ticket, scope
     if action == 'status':
@@ -1470,7 +1507,7 @@ def dispatch(action, data):
     if scope is not None and action in ('view','excel','pdf','export-history'):
         return read_only(action,data)
     if not gate.acquire(False):
-        raise Notice('מתבצעת פעולה אחרת')
+        raise DispatcherBusy('מתבצעת פעולה אחרת')
     handed = False
     try:
         if scope is None:
@@ -1486,8 +1523,7 @@ def dispatch(action, data):
                 raise Notice('לא ניתן ליצור תיקייה פרטית בנתיב הזה. בדקו הרשאות ובחרו שם חדש')
             return {}
         if action == 'quality':
-            from src.historical_review import installation
-            return installation(scope, year_of(data))
+            return inspect_quality(data)
         if action in ('number-preview', 'number-save'):
             from src.delta_reconcile import reconcile
             year = year_of(data)
@@ -1599,7 +1635,7 @@ def dispatch(action, data):
         return job.copy()
     finally:
         if not handed:
-            if action not in ('plan','folder','search','proposal','evidence'):
+            if action not in ('plan','folder','search','proposal','evidence','quality'):
                 invalidate_views()
             gate.release()
 
@@ -1660,6 +1696,10 @@ class Request(BaseHTTPRequestHandler):
                 if not 0 < size <= 42_000_000:
                     raise Notice('בחרו קבצים עד 30 מגה בייט יחד')
                 result = dispatch(self.path[1:],json.loads(self.rfile.read(size)))
+        except DispatcherBusy as exc:
+            if self.path == '/quality':
+                return self.reply({'error':str(exc), 'code':'dispatcher_busy'}, 409)
+            return self.reply({'error':str(exc)}, 400)
         except Exception as exc:
             return self.reply({'error':explain(exc)},400)
         self.reply(result,mime='application/octet-stream' if isinstance(result,bytes) else 'application/json')

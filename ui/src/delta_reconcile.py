@@ -149,6 +149,22 @@ def validate_edit(scope, account, year, published, value):
             raise ValueError('Cross-account review')
 
 
+def check_report_access(scope, year, path):
+    marker = safe_path(scope.runtime / 'delta-repair-pending.json')
+    combined = annual_report(scope.reports, 'combined', year)
+    legacy = safe_path(combined.with_name(f'donation_summary_{year}.xlsx'))
+    if marker.exists():
+        raise ValueError('Repair pending')
+    if pending(scope):
+        raise ValueError('Publication pending')
+    if any(book.with_name('~$' + name).exists()
+                             for book in (path, combined, legacy) for name in (book.name, book.name[2:])):
+        raise ValueError('Workbook locked - close Excel')
+    if not path.is_file():
+        raise ValueError('Account workbook missing')
+    return combined, legacy, marker
+
+
 def reconcile(scope, account, year, approve=None, *, candidate=None, decision=None,
               historical=None, edit=None, focus=None, quality=False):
     preview = historical == []
@@ -161,18 +177,7 @@ def reconcile(scope, account, year, approve=None, *, candidate=None, decision=No
         raise ValueError('Invalid year')
     path = annual_report(scope.reports, account, year)
     with (nullcontext() if preview else operational_lock(scope.runtime)) as owner, ExitStack() as stack:
-        marker = safe_path(scope.runtime / 'delta-repair-pending.json')
-        combined = annual_report(scope.reports, 'combined', year)
-        legacy = safe_path(combined.with_name(f'donation_summary_{year}.xlsx'))
-        if marker.exists():
-            raise ValueError('Repair pending')
-        if pending(scope):
-            raise ValueError('Publication pending')
-        if any(book.with_name('~$' + name).exists()
-                                 for book in (path, combined, legacy) for name in (book.name, book.name[2:])):
-            raise ValueError('Workbook locked - close Excel')
-        if not path.is_file():
-            raise ValueError('Account workbook missing')
+        combined, legacy, marker = check_report_access(scope, year, path)
         before = path.read_bytes()
         wb = load(path)
         stack.callback(wb.close)

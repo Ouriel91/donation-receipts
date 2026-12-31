@@ -5,6 +5,7 @@ let step='launch'
  const browser=await chromium.launch(process.env.CHROME_PATH?{executablePath:process.env.CHROME_PATH}:{channel:'chrome',headless:true})
  try {
  if(process.argv.includes('--correction'))return await correction(browser)
+ if(process.argv.includes('--quality'))return await quality(browser,process.argv.at(-1))
  for(const width of [1440,390]){
   const p=await browser.newPage({locale:'he-IL',viewport:{width,height:910}})
   p.setDefaultTimeout(18000)
@@ -14,7 +15,7 @@ let step='launch'
   let automatic=false
   const calls=[]
   const rows=[1,2].map((n,i)=>({iso:'2026-01-01',money:n*300,month:n,day:'01/0'+n+'/2026',org:'עמותה לדוגמה '+n,id:String(n),receipt:String(n),eligible:true,status:'מאושר',proof:[],digital:i?'missing':'indicator',tax:i?'':'012345',sources:[[status.accounts[i],'test','synthetic']],finding:{verified:false,version:0}}))
-  const data={accounts:status.accounts,workspace:{name:'משפחה לדוגמה',owner:'דוגמה',primaryAccount:'one'},people:{one:{name:'דוגמה א',address:'one@example.invalid'},two:{name:'דוגמה ב',address:'two@example.invalid'}},revision:'demo',credit:315,creditInfo:{year:2026,basis:900,rule:[207,10354816],verified:0,pending:900},rows,files:['combined'],review:status.accounts.map(a=>[a,'review-'+a,'pdf']),potential:status.accounts.map((a,i)=>['','potential-'+a,'',i,'',false,a])}
+  const data={accounts:status.accounts,workspace:{name:'משפחה לדוגמה',owner:'דוגמה',primaryAccount:'one'},people:{one:{name:'דוגמה א',address:'one@example.invalid'},two:{name:'דוגמה ב',address:'two@example.invalid'}},revision:'demo',publicationTrusted:true,credit:315,creditInfo:{year:2026,basis:900,rule:[207,10354816],verified:0,pending:900},rows,files:['combined'],review:status.accounts.map(a=>[a,'review-'+a,'pdf']),potential:status.accounts.map((a,i)=>['','potential-'+a,'',i,'',false,a])}
   Object.assign(data,{scanned:true,locations:{reports:'C:/Demo/Reports',receipts:'C:/Demo/Receipts',exports:'C:/Demo/Exports'},
    fileDates:{combined:'19/05/2026 09:15'},registry:{count:75000,source:'official_api',updated:'2026-05-19T09:00:00Z'}})
   for(const a of data.accounts)Object.assign(data.people[a],{verified:true,connected:true,status:'מחוברת'})
@@ -63,34 +64,56 @@ let step='launch'
   assert.equal(await p.locator('[data-number]').count(),0)
   rows[0].receipt=''
   data.publicationTrusted=true
+  const finishQuality=()=>p.evaluate(async()=>{while(qualityWork)await qualityWork})
+  const refreshAndInspect=async(focus=false)=>{
+   await p.evaluate(focus=>refresh(focus),focus)
+   await finishQuality()
+  }
+  await finishQuality()
   let protectedRow=true,approved=false,qualityCalls=0
   await p.route('**/quality',r=>{
    qualityCalls++
    return r.fulfill({json:[]})
   })
-  await p.evaluate(()=>refresh())
-  await p.evaluate(()=>refresh(true))
+  await refreshAndInspect()
+  await refreshAndInspect(true)
   assert.equal(qualityCalls,1)
   data.revision='next'
-  await p.evaluate(()=>refresh(true))
+  await refreshAndInspect(true)
   assert.equal(qualityCalls,2)
   await p.evaluate(()=>{state.qualityAt-=31000;return refresh(true)})
+  await finishQuality()
   assert.equal(qualityCalls,3)
   await p.route('**/quality',r=>r.fulfill({status:400,json:{error:'quality unavailable'}}),{times:1})
-  await p.evaluate(()=>refresh())
-  assert.match(await p.innerText('#message'),/quality unavailable/)
-  assert(await p.evaluate(()=>!state.qualityAt))
-  await p.evaluate(()=>refresh(true))
+  await refreshAndInspect()
+  assert.match(await p.innerText('#qualityWarning'),/quality unavailable/)
+  await refreshAndInspect(true)
+  assert.match(await p.innerText('#qualityWarning'),/quality unavailable/)
+  assert.equal(qualityCalls,3)
+  await refreshAndInspect()
   assert.equal(qualityCalls,4)
+  assert(await p.locator('#qualityWarning').isHidden())
   data.revision='demo'
   const pdfs=[]
-  await p.route('**/quality',r=>r.fulfill({json:[{account:'one',counts:{actionable:1},
-   rows:[{publication:'test',actionable:true,issues:['missing_name','missing_source'],
-    duplicate:!protectedRow&&!approved,edit_token:protectedRow?null:'synthetic',
-    explanation:protectedRow?'המספר מוגן בעקבות החלטה קודמת.':''}]}]}))
+  let releaseInspection
+  const inspection=new Promise(resolve=>{releaseInspection=resolve})
+  await p.route('**/quality',async r=>{
+   await inspection
+   return r.fulfill({json:[{account:'one',counts:{actionable:1},
+    rows:[{publication:'test',actionable:true,issues:['missing_name','missing_source'],
+     duplicate:!protectedRow&&!approved,edit_token:protectedRow?null:'synthetic',
+     explanation:protectedRow?'המספר מוגן בעקבות החלטה קודמת.':''}]}]})
+  })
   await p.evaluate(()=>refresh())
+  const finding=p.locator('.finding summary').first()
+  await finding.click()
+  releaseInspection()
+  await finishQuality()
+  assert.equal(await p.locator('.finding details[open]').count(),1)
+  assert.doesNotMatch(await p.innerText('#receipts'),/החלטה קודמת/)
+  await finding.click()
+  await p.waitForFunction(()=>document.querySelector('#receipts').innerText.includes('החלטה קודמת'))
   assert.equal(await p.locator('[data-number]').count(),0)
-  assert.match(await p.innerText('#receipts'),/החלטה קודמת/)
   protectedRow=false
   await p.route('**/duplicate-preview',r=>{
    assert.equal(r.request().postDataJSON().focus,'test')
@@ -110,7 +133,7 @@ let step='launch'
    rows[0].receipt=request.value
    return r.fulfill({json:{}})
   })
-  await p.evaluate(()=>refresh())
+  await refreshAndInspect()
   for(const filter of ['action','org','pdf','missing']){
    await p.selectOption('#issue',filter)
    await p.waitForFunction(()=>document.querySelectorAll('[data-number]').length===1)
@@ -151,7 +174,7 @@ let step='launch'
   cancel=true
   rows[0].receipt=originalNumber
   await p.selectOption('#issue','')
-  await p.evaluate(()=>refresh())
+  await refreshAndInspect()
   assert(await p.evaluate(()=>document.documentElement.dir==='rtl'&&document.documentElement.scrollWidth<=innerWidth+2))
   {
    assert.deepEqual(await p.locator('#nav button').evaluateAll(bs=>bs.map(b=>b.id.slice(2))),['guide','accounts','home','scan','review','upload','automation','report','submit'])
@@ -370,7 +393,7 @@ let step='launch'
   await p.close()
  }
  }finally{await browser.close()}
-})().catch(e=>{console.log('failed',step,e.stack.slice(0,390));process.exitCode=1})
+})().catch(e=>{console.error('failed',step,e.stack);process.exitCode=1})
 
 
 // Playwright drives the actual Python dispatcher through a synthetic pytest fixture.
@@ -417,13 +440,177 @@ async function correction(browser){
   await p.click('[data-duplicate-review] >> nth=0')
   await readBoth()
   await p.click('button[value="archive"]')
-  await p.waitForFunction(()=>!busy&&state.rows.length===6)
+  await p.waitForFunction(()=>!busy&&!qualityWork&&state.rows.length===6)
   assert.equal(await p.locator('[data-duplicate-review]').count(),0)
   for(const action of ['delta','full']){
-   await p.evaluate(async action=>{await api(action);await refresh()},action)
+   await p.evaluate(async action=>{
+    await api(action)
+    await refresh()
+    while(qualityWork)await qualityWork
+   },action)
    assert.deepEqual(await p.evaluate(()=>state.rows.map(r=>r.receipt).sort()),
     ['0017','10004','10005','10006','A-102','A-103'])
   }
   assert.deepEqual(errors,[])
  }finally{process.stdin.destroy()}
+}
+
+
+async function quality(browser, origin){
+ const context=await browser.newContext()
+ const main=await context.newPage(), other=await context.newPage()
+ const errors=[]
+ for(const page of [main,other]){
+  page.setDefaultTimeout(25000)
+  page.on('pageerror',err=>errors.push(err.message))
+  await page.clock.setFixedTime(new Date('2025-04-01T12:00:00Z'))
+ }
+ const control=(options={})=>context.request.post(origin+'/test-control',{
+  headers:{Origin:origin,'X-Local':'0'.repeat(64)},data:{year:2025,...options}
+ }).then(r=>r.json())
+ const until=async test=>{
+  for(let n=0;n<400;n++){
+   if(await test())return
+   await new Promise(resolve=>setTimeout(resolve,50))
+  }
+  assert.fail('Timed out waiting for dispatcher or browser')
+ }
+ const launch=page=>page.goto(origin+'/#'+'0'.repeat(64))
+ const ready=page=>page.waitForSelector('[data-number]')
+ let busyReplies=0
+ other.on('response',r=>{if(r.url().endsWith('/quality')&&!r.ok())busyReplies++})
+ await control({pause:true})
+ await launch(main)
+ await until(async()=>{const r=await control();return r.gate&&r.calls.length===1})
+ await launch(other)
+ await until(()=>busyReplies===1)
+ const baseline=process.env.RECEIPT_QUALITY_BASELINE
+ if(baseline){
+  await other.waitForFunction(()=>document.querySelector('#message').textContent.includes('מתבצעת פעולה אחרת'))
+  await control({resume:true})
+  await ready(main)
+  assert.equal(await other.locator('[data-number]').count(),0)
+  assert((await other.innerText('#message')).includes('בדיקת האיכות לא הושלמה'))
+  console.log('BASELINE REPRODUCED: second tab received dispatcher busy, warning persisted, corrections unavailable')
+  return
+ }
+ // A competing tab starts with a busy response and recovers without a click.
+ await control({resume:true})
+ await Promise.all([ready(main),ready(other)])
+ assert.deepEqual((await control()).calls,[2025])
+ assert.equal(await other.innerText('#message'),'Unrelated report warning')
+ console.log('PASS actual dispatcher contention and automatic recovery')
+
+ await other.reload()
+ await ready(other)
+ const cdp=await context.newCDPSession(other)
+ await Promise.all([other.waitForEvent('load'),cdp.send('Page.reload',{ignoreCache:true})])
+ await ready(other)
+ const popup=other.waitForEvent('popup')
+ await other.click('[data-pdf]')
+ await (await popup).close()
+ await other.bringToFront()
+ await other.evaluate(async()=>{window.dispatchEvent(new Event('focus'));if(viewLoad)await viewLoad.promise})
+ await ready(other)
+ assert.deepEqual((await control()).calls,[2025])
+ console.log('PASS reload, hard reload, PDF and focus reuse')
+
+ // Keep the dispatcher busy while the user selects another year and navigates back.
+ await control({pause:true})
+ await main.click('#refresh')
+ await until(async()=>{const r=await control();return r.gate&&r.calls.length===2})
+ await main.click('#refresh')
+ await until(()=>main.evaluate(()=>!viewLoad))
+ assert.deepEqual((await control()).calls,[2025,2025])
+ await main.selectOption('#year','2024')
+ await main.click('#n-report')
+ await main.click('#n-home')
+ await control({resume:true})
+ await main.waitForFunction(()=>state?.rows[0]?.issues?.[0]?.edit_token==='2024.1')
+ assert.equal(await main.inputValue('#year'),'2024')
+ assert.deepEqual((await control()).calls,[2025,2025,2024])
+ console.log('PASS year and navigation changes during an active inspection')
+
+ // Delay delivery until another publication exists, after the dispatcher released its gate.
+ let release
+ const hold=new Promise(resolve=>{release=resolve})
+ let held=false
+ await main.route('**/quality',async route=>{
+  const reply=await route.fetch()
+  held=true
+  await hold
+  await route.fulfill({response:reply})
+ },{times:1})
+ await main.click('#refresh')
+ await until(()=>held)
+ await control({publish:true})
+ release()
+ await main.waitForFunction(()=>state?.rows[0]?.issues?.[0]?.edit_token==='2024.2')
+ assert.equal(await main.evaluate(()=>state.revision),'2024.2')
+ // A revision change before admission to the gate must recover as well.
+ held=false
+ const admission=new Promise(resolve=>{release=resolve})
+ await main.route('**/quality',async route=>{
+  held=true
+  await admission
+  await route.continue()
+ },{times:1})
+ await main.click('#refresh')
+ await until(()=>held)
+ await control({publish:true})
+ release()
+ await main.waitForFunction(()=>state?.rows[0]?.issues?.[0]?.edit_token==='2024.3')
+ assert(await main.locator('#qualityWarning').isHidden())
+ console.log('PASS delayed and rejected inspection results after publication revision')
+
+ // A refresh after publication must supersede a passive view request started before it.
+ held=false
+ const oldView=new Promise(resolve=>{release=resolve})
+ await main.route('**/view',async route=>{
+  const reply=await route.fetch()
+  held=true
+  await oldView
+  await route.fulfill({response:reply})
+ },{times:1})
+ const oldRefresh=main.evaluate(()=>refresh(true))
+ await until(()=>held)
+ await control({publish:true})
+ await main.evaluate(()=>refresh())
+ release()
+ await oldRefresh
+ await main.waitForFunction(()=>state?.rows[0]?.issues?.[0]?.edit_token==='2024.4')
+ console.log('PASS a fresh load supersedes a delayed passive view')
+
+ await control({failure:true})
+ const beforeFailure=(await control()).calls.length
+ await main.click('#refresh')
+ await main.waitForFunction(()=>document.querySelector('#qualityWarning').textContent.includes('Synthetic inspection failure'))
+ assert.equal((await control()).calls.length,beforeFailure+1)
+ assert.equal(await main.innerText('#message'),'Unrelated report warning')
+ await control({failure:false})
+ await main.evaluate(()=>message('Unrelated correction message',true))
+ await main.click('#refresh')
+ await ready(main)
+ assert(await main.locator('#qualityWarning').isHidden())
+ assert.equal(await main.innerText('#message'),'Unrelated correction message')
+ console.log('PASS genuine error remains visible, success clears only quality warning')
+
+ const beforeBusy=(await control()).calls.length
+ await control({pause:true})
+ await main.click('#refresh')
+ await until(async()=>{const r=await control();return r.gate&&r.calls.length===beforeBusy+1})
+ let saves=0
+ other.on('request',r=>{if(r.url().endsWith('/number-save'))saves++})
+ const saveError=await other.evaluate(()=>api('number-save').catch(error=>error.message))
+ assert.match(saveError,/מתבצעת פעולה אחרת/)
+ const failedAttempts=busyReplies
+ await other.click('#refresh')
+ await other.waitForFunction(()=>document.querySelector('#qualityWarning').textContent.includes('מתבצעת פעולה אחרת'))
+ assert.equal(busyReplies-failedAttempts,7)
+ assert.equal(saves,1)
+ assert.equal((await control()).calls.length,beforeBusy+1)
+ await control({resume:true})
+ await ready(main)
+ console.log('PASS bounded busy retries and a single mutation attempt')
+ assert.deepEqual(errors,[])
 }

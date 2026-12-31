@@ -339,6 +339,12 @@ REVIEWED_SYNTHETIC_SOURCES.setdefault('ui/web_ui.py', set()).add('ada7bf1036d855
 
 REVIEWED_SYNTHETIC_SOURCES.setdefault('ui-tests/browser.cjs', set()).add('86e5f2e25887963bf30d1246d3be40860f838dbc8d178b5da436102f0b6be62d')
 REVIEWED_SYNTHETIC_SOURCES.setdefault('ui-tests/test_delta_reissue_product.py', set()).add('f65c892ff7748d19ccbbcd3c1b852b6c0096d88e6947d98b58db17ee69116255')
+# Quality inspection coordination and synthetic browser coverage.
+REVIEWED_SYNTHETIC_SOURCES.setdefault('ui-tests/browser.cjs', set()).add('d7a4d54c851c7f7ca3aa36ec64bc460335515e30f1f6ff747eb2034e8718898e')
+REVIEWED_SYNTHETIC_SOURCES.setdefault('ui/src/delta_reconcile.py', set()).add('7b00f6410dc9439af9e10a5143e86322925becfeecdb0734913c9f256114e33d')
+REVIEWED_SYNTHETIC_SOURCES.setdefault('ui/ui.js', set()).add('9784bab6340a8fb235d47e098181d8d376f2f7c31e1869b58412f53f340ac23c')
+REVIEWED_SYNTHETIC_SOURCES.setdefault('ui/web_ui.py', set()).add('1a18760dea035eae413045be14de74da4c000d30016eb3d81df8a0970836de7d')
+
 
 def _marker(text):
     key = '["\\\']?(?:' + '|'.join(sorted(PRIVATE_KEYS)) + ')["\\\']?'

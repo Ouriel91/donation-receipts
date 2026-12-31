@@ -33,16 +33,31 @@ const btn=(id,text,i,primary=false)=>'<button id="'+id+'" class="'+(primary?'pri
 const field=(label,control)=>'<label>'+label+control+'</label>'
 const card=body=>'<section class="card stack">'+body+'</section>'
 function message(text='',error=false){$('message').hidden=!text;$('message').textContent=text;$('message').className=error?'error':''}
+let qualityRequest, foregroundRequests=0
 async function api(action,data={}){
  const csv=action==='registry-csv'
- const res=await fetch('/'+action,{method:'POST',headers:{'Content-Type':csv?'application/octet-stream':'application/json','X-Local':key},
-  body:csv?data:JSON.stringify({year:+$('year').value,...data})})
- if(res.status===403){
-  sessionStorage.removeItem('local')
-  throw Error('החיבור הסתיים. פתחו את היישום שוב דרך start.cmd')
+ const body=csv?data:JSON.stringify({year:+$('year').value,...data})
+ // Wait for this tab's active inspection before taking the gate for an explicit action.
+ const foreground=!['quality','status','view','excel','pdf','export-history','schedule'].includes(action)
+  ||action==='schedule'&&data.mode&&data.mode!=='status'
+ if(foreground)foregroundRequests++
+ try{
+  if(foreground&&qualityRequest)await qualityRequest.catch(()=>{})
+  const res=await fetch('/'+action,{method:'POST',headers:{'Content-Type':csv?'application/octet-stream':'application/json','X-Local':key},body})
+  if(res.status===403){
+   sessionStorage.removeItem('local')
+   throw Error('החיבור הסתיים. פתחו את היישום שוב דרך start.cmd')
+  }
+  if(!res.ok){
+   const result=await res.json()
+   const error=Error(result.error||'יש לרענן את הדף')
+   if(action==='quality'&&res.status===409&&result.code==='dispatcher_busy')error.dispatcherBusy=true
+   throw error
+  }
+  return await (['excel','pdf'].includes(action)?res.blob():res.json())
+ }finally{
+  if(foreground)foregroundRequests--
  }
- if(!res.ok)throw Error((await res.json()).error||'יש לרענן את הדף')
- return ['excel','pdf'].includes(action)?res.blob():res.json()
 }
 function guard(fn){return async e=>{try{await fn(e)}catch(err){message(err.message,true);window.scrollTo(0,0)}}}
 function click(id,fn){if($(id))$(id).onclick=guard(fn)}
@@ -62,6 +77,7 @@ async function download(report){
 function go(to){window.scrollTo(0,0);if(page==='submit')lastPackage=null;source='';page=to;if(to==='scan')selected='*';message(state.warning||'',!!state.warning);render()
  $('title').focus({preventScroll:true})
  $('n-'+page)?.scrollIntoView({block:'nearest',inline:'nearest'})
+ loadQuality()
 }
 let source='', lastPackage
 const pendingCount=()=>state.potential.filter(r=>!r[5]).length
@@ -103,13 +119,61 @@ const qualityLabels={registration_problem:'מספר עמותה חסר או לא 
  identifier_conflict:'מספר שונה מהמקור',ambiguous_or_conflicting:'מספר סותר או לא חד־משמעי',unreadable_pdf:'המסמך אינו קריא',
  no_explicit_number:'אין מספר מפורש במקור',multiple_amounts:'כמה סכומים במסמך',catalog_mismatch:'אי התאמה לקטלוג',
  source_identity_mismatch:'פרטי התרומה אינם תואמים למקור',additional_evidence_mismatch:'נדרש אימות פרטים נוספים'}
-async function loadQuality(){
- const groups=await api('quality')
- const incomplete=groups.find(g=>g.counts.incomplete)
- state.qualityWarning=incomplete&&(incomplete.block||'חלק מהדוחות לא נבדקו. התוצאות חלקיות')
- const findings=new Map()
- for(const g of groups)for(const r of g.rows)findings.set(JSON.stringify([g.account,r.publication]),r)
- for(const r of state.rows)r.issues=r.sources.map(([a,p])=>findings.get(JSON.stringify([a,p]))).filter(Boolean)
+let qualityWork
+const qualityBackoff=[300,600,1200,2400,4800,8000]
+const qualityCurrent=(view,year)=>state===view&&$('year').value===year&&!viewLoad
+const qualityAvailable=()=>page==='home'&&!busy&&!running&&!foregroundRequests&&!document.querySelector('dialog[open],.finding details[open]')
+function loadQuality(){
+ if(qualityWork||!state?.revision||!state.publicationTrusted||state.publicationPending||
+    !state.rows.length||state.qualityChecked||!qualityAvailable()||!qualityCurrent(state,displayedYear))return
+ const view=state, year=displayedYear
+ qualityWork=inspectQuality(view,year).finally(()=>{
+  qualityWork=null
+  if(state!==view)loadQuality()
+ })
+}
+async function inspectQuality(view,year){
+ const request={year:+year,revision:view.revision,reuse:view.reuseQuality}
+ let groups,failure
+ try{
+  for(let attempt=0;;attempt++){
+   if(!qualityCurrent(view,year)||!qualityAvailable())return
+   try{
+    qualityRequest=api('quality',request)
+    groups=await qualityRequest
+    break
+   }catch(error){
+    if(!error.dispatcherBusy||attempt===qualityBackoff.length)throw error
+   }finally{qualityRequest=null}
+   await new Promise(resolve=>setTimeout(resolve,qualityBackoff[attempt]+Math.random()*150))
+  }
+ }catch(err){failure=err}
+ if(!qualityCurrent(view,year))return
+ try{
+  // Check again after delivery: another tab may have published while this response was in flight.
+  const latest=await api('view',{year:+year,verifyQuality:true})
+  if(!qualityCurrent(view,year))return
+  if(latest.revision!==view.revision||!latest.publicationTrusted||latest.publicationPending){
+   await refresh(true)
+   return
+  }
+  if(failure)throw failure
+  const incomplete=groups.find(g=>g.counts.incomplete)
+  view.qualityWarning=incomplete&&(incomplete.block||'חלק מהדוחות לא נבדקו. התוצאות חלקיות')
+  const findings=new Map()
+  for(const g of groups)for(const r of g.rows)findings.set(JSON.stringify([g.account,r.publication]),r)
+  for(const r of view.rows)r.issues=r.sources.map(([a,p])=>findings.get(JSON.stringify([a,p]))).filter(Boolean)
+ }catch(err){
+  if(!qualityCurrent(view,year))return
+  view.qualityWarning='בדיקת האיכות לא הושלמה. '+(failure||err).message
+ }
+ if(!failure?.dispatcherBusy)view.qualityAt=Date.now()
+ view.qualityChecked=true
+ if(!$('receipts'))return
+ if(document.querySelector('.finding details[open]')){
+  view.qualityPendingDraw=true
+  drawQualityWarning()
+ }else draw()
 }
 function orgIssue(r){
  if(r.issues)return r.issues.some(x=>x.issues.some(k=>!['missing_source','registry_unavailable','issuer_unverified'].includes(k)))
@@ -160,6 +224,7 @@ async function numberDialog(row){
    if(tokens.includes(p.token)&&tokens.every(Boolean))p.pair={...pair,tokens}
   }
  }
+ if(request.year!==+$('year').value||request.revision!==state.revision||page!=='home')return
  const dialog=document.createElement('dialog')
  dialog.innerHTML='<div class="stack"><h2>תיקון מספר קבלה</h2>מספר נוכחי • '+identifierText(row.receipt||'חסר')+
   btn('numberPdf','פתיחת ה־PDF המקורי')+'<p>חילוץ מהמקור • '+identifierText(p.suggestion||'אין הצעה חד־משמעית')+
@@ -172,7 +237,7 @@ async function numberDialog(row){
   btn('numberSave','אישור ושמירה','check',true)+btn('numberCancel','ביטול')+'</div>'
  document.body.append(dialog);dialog.showModal();dialog.onclose=()=>dialog.remove()
  $('numberValue').value=p.suggestion||row.receipt
- click('numberPdf',()=>openPdf({id:row.id}))
+ click('numberPdf',()=>openPdf({id:row.id,year:request.year}))
  click('numberCancel',()=>dialog.close())
  click('numberPair',async()=>{
   dialog.close()
@@ -209,9 +274,16 @@ function receiptList(){
  field('חיפוש','<input id="query" placeholder="עמותה, מספר או תאריך">')+
  field('סעיף 46','<select id="approval"><option value="">הכול</option><option value="yes">מאושר</option><option value="no">לבירור</option></select>')+
  (state.creditInfo.year>=2026?field('דיווח דיגיטלי','<select id="digitalFilter"><option value="">הכול</option><option value="number">זוהה מספר דיווח</option><option value="attention">נדרש אימות</option><option value="confirmed">אומת באזור האישי</option></select>'):'')+
- field('מיון','<select id="sort"><option value="date">החדשות תחילה</option><option value="amount">סכום גבוה תחילה</option><option value="org">שם העמותה</option></select>')+'</div><div class="scroll" id="receipts"></div>')
+ field('מיון','<select id="sort"><option value="date">החדשות תחילה</option><option value="amount">סכום גבוה תחילה</option><option value="org">שם העמותה</option></select>')+'</div><p id="qualityWarning" class="hint" role="alert" hidden></p><div class="scroll" id="receipts"></div>')
+}
+function drawQualityWarning(){
+ const warning=$('qualityWarning'), text=state.qualityWarning||''
+ if(warning.textContent!==text)warning.textContent=text
+ warning.hidden=!text
 }
 function draw(){
+ state.qualityPendingDraw=false
+ drawQualityWarning()
  const rows=filtered().filter(r=>matchesIssue(r)).filter(matchesFinding).filter(r=>[r.org,r.number,r.receipt,r.tax,...r.sources.map(x=>accountLabel(x[0])),r.day,r.money].join(' ').toLowerCase().includes($('query').value.trim().toLowerCase())&&(!$('approval').value||r.eligible===($('approval').value==='yes')))
  rows.sort((a,b)=>$('sort').value==='org'?a.org.localeCompare(b.org,'he'):$('sort').value==='amount'?b.money-a.money:b.iso.localeCompare(a.iso))
  $('found').textContent=rows.length+' קבלות'
@@ -224,7 +296,7 @@ function draw(){
  '<b>'+esc(r.org)+'</b>'+(orgIssue(r)?' • לבדיקה':'')+'<br><small>'+identifierText(r.number)+'</small>',identifierText(r.receipt)+(r.manualReceipt?' <small>הוזן ידנית</small>':'')+'<br>'+numberButton(r),identifierText(r.day),identifierText(price(r.money)),r.sources.map(x=>display(x[0])).join(', ')+(r.sources.some(x=>x[0]==='manual')?'<br><small>תורם: '+esc(r.donor||'לא ידוע')+'</small>':''),
  '<span class="pill '+(r.eligible?'yes':'')+'">'+esc(eligibilityLabel(r))+'</span>'+eligibilityAction(r)+proofs(r.proof),...(state.creditInfo.year>=2026?[findingCell(r)]:[]),
  pdfButton(r.id)+issuerButtons(r)]),'אין קבלות תואמות')
- if(running)lock(busy)
+ if(running||busy||viewLoad)lock(busy)
 }
 function filtered(){return state.rows.filter(r=>!source||r.sources.some(x=>x[0]===source))}
 function eligibilityLabel(row){
@@ -993,44 +1065,60 @@ function lock(v){
  for(const el of document.querySelectorAll('button,input,select')){
   // Background status polling must leave PDF gating and cancellation to comparePair.
   if(el.closest('dialog[data-comparison]'))continue
-  el.disabled=el.hasAttribute('data-blocked')||(v&&!el.matches('#nav button'))||(running&&!el.matches(reads))
+  el.disabled=el.hasAttribute('data-blocked')||(v&&!el.matches('#nav button'))||(viewLoad&&!el.matches('#nav button,#year'))||(running&&!el.matches(reads))
  }
 }
 
-let displayedYear
-async function refresh(onFocus=false){
+let displayedYear,viewLoad
+function refresh(onFocus=false){
  updateYears()
- lock(true)
+ const year=$('year').value
+ if(onFocus===true&&viewLoad?.year===year)return viewLoad.promise
+ const request={year,promise:null}
+ viewLoad=request
+ if(displayedYear&&year!==displayedYear)$('content').hidden=true
+ lock(busy)
+ request.promise=refreshView(request,onFocus===true)
+ return request.promise
+}
+async function refreshView(request,reuse){
+ const {year}=request
+ const current=()=>viewLoad===request&&$('year').value===year
  try{
-  const fresh=await api('view')
-  const filters=page==='home'&&displayedYear===$('year').value
+  const fresh=await api('view',{year:+year})
+  if(!current())return
+  const sameReport=displayedYear===year&&fresh.revision&&fresh.revision===state?.revision
+  const filters=page==='home'&&displayedYear===year
     ?['query','approval','digitalFilter','sort','issue'].map(id=>[id,$(id)?.value]):[]
-  if(fresh.registryFailure){state=fresh;render();return}
-  if(!state||state.registryFailure)page=fresh.setup?'guide':(!fresh.accounts.length&&!fresh.files.length?'accounts':'home')
-  // Reuse display findings only on short focus changes. Saves always revalidate on the server.
-  if(onFocus===true&&filters.length&&fresh.revision&&fresh.revision===state.revision&&
-     !fresh.publicationPending&&fresh.publicationTrusted&&Date.now()-state.qualityAt<30000){
-   const previous=new Map(state.rows.map(r=>[r.id,r.issues]))
-   for(const row of fresh.rows)row.issues=previous.get(row.id)
-   fresh.qualityAt=state.qualityAt
+  if(!fresh.registryFailure&&(!state||state.registryFailure))page=fresh.setup?'guide':(!fresh.accounts.length&&!fresh.files.length?'accounts':'home')
+  fresh.reuseQuality=reuse||!sameReport||!!qualityWork
+  if(sameReport&&fresh.publicationTrusted&&!fresh.publicationPending){
+   fresh.qualityWarning=state.qualityWarning
+   if(reuse&&Date.now()-state.qualityAt<30000){
+    const previous=new Map(state.rows.map(r=>[r.id,r.issues]))
+    for(const row of fresh.rows)row.issues=previous.get(row.id)
+    fresh.qualityChecked=true
+    fresh.qualityAt=state.qualityAt
+   }
   }
-  state=fresh;displayedYear=$('year').value;render()
+  if(!$('message').textContent||$('message').textContent===state?.warning)message(fresh.warning||'',!!fresh.warning)
+  state=fresh;displayedYear=year;render()
   if($('receipts')){
    for(const [id,value] of filters)if($(id)&&value!==undefined)$(id).value=value
-   if(state.rows.length&&!running&&!state.qualityAt){
-    try{
-     await loadQuality()
-     if(!state.qualityWarning)state.qualityAt=Date.now()
-    }catch(err){state.qualityWarning='בדיקת האיכות לא הושלמה. '+err.message}
-   }
    draw()
   }
-  if(state.qualityWarning||state.warning)message(state.qualityWarning||state.warning,true)
  }catch(e){
+  if(!current())return
   if(displayedYear)$('year').value=displayedYear
-
   throw e
- }finally{lock(false)}
+ }finally{
+  if(viewLoad===request){
+   viewLoad=null
+   $('content').hidden=false
+   lock(busy)
+   loadQuality()
+  }
+ }
 }
 async function begin(action,data){
  lock(true);message()
@@ -1068,8 +1156,8 @@ async function poll(){
   if(running){
    $('scanStage').textContent=[r.mailbox,r.stage,r.phase].filter(Boolean).join(' • ')
    $('scanDetail').textContent=[r.detail,r.retry,'התחלה '+r.started,r.lastEvent&&'פעילות אחרונה '+r.lastEvent].filter(Boolean).join(' • ')
-   if(!state&&!busy)await refresh()
-  }else if(!busy&&(!state||wasRunning||changed)){
+   if(!state&&!busy)await refresh(true)
+  }else if(!busy&&!viewLoad&&(!state||wasRunning||changed)){
    await refresh()
    if(r.result&&!wasAutomatic){
     const failed=!r.result.startsWith('הפעולה הושלמה')
@@ -1082,7 +1170,8 @@ async function poll(){
     }
    }
   }
-  if(!busy)seenJob=r.run
+  if(!busy&&!viewLoad)seenJob=r.run
+  loadQuality()
  }catch(err){
   reconnectMessage='החיבור ליישום נקטע. מנסים להתחבר מחדש. אין להפעיל סריקה נוספת. '+err.message
   message(reconnectMessage,true)
@@ -1106,6 +1195,10 @@ click('export',()=>go('submit'));$('year').onchange=guard(async()=>{
 })
 click('results',()=>go('home'))
 click('refresh',refresh)
-window.addEventListener('focus',guard(async()=>{if(!busy&&!running&&page==='home'&&!$('query')?.value&&!document.querySelector('dialog[open],.finding details[open]'))await refresh(true)}))
+document.addEventListener('toggle',event=>{
+ if(state?.qualityPendingDraw&&!event.target.open&&event.target.matches('.finding details')&&
+    $('receipts')&&!document.querySelector('.finding details[open]'))draw()
+},true)
+window.addEventListener('focus',guard(async()=>{if(!viewLoad&&!qualityWork&&qualityAvailable()&&!$('query')?.value)await refresh(true)}))
 if(key)poll()
 else message('לפתיחה פרטית של הקבלות הפעילו את start.cmd מתיקיית היישום')
