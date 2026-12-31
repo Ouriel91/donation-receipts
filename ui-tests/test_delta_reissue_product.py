@@ -306,7 +306,7 @@ def test_installed_patterns(env, monkeypatch, case):
         target = i in positions
         number = ('' if incomplete else '12345') if target else str(10000+i)
         day = 15 if target and case != 'standalone' else i
-        raw = document(number, date=f'{day:02}/{month}/{year}',
+        raw = document(number, amount='1' if case == 'browser' and i == 4 else '100', date=f'{day:02}/{month}/{year}',
                        variant='reported' if not incomplete and i==5 else str(i))
         if case == 'browser':
             import pymupdf
@@ -423,10 +423,9 @@ def test_installed_patterns(env, monkeypatch, case):
                 result = dispatch(action, data)
                 if action in ('view', 'status'):
                     assert not current.pdfs and not current.inspected
-                elif action == 'number-preview':
-                    assert len(current.pdfs) == len(current.inspected) == 1
-                elif action == 'number-save':
-                    assert len(current.inspected) == 1
+                elif action == 'receipt-edit-preview':
+                    assert len(current.pdfs) == 1
+                    assert not current.inspected
                 return result
             finally:
                 del current.pdfs, current.inspected
@@ -453,6 +452,7 @@ def test_installed_patterns(env, monkeypatch, case):
             run_combined(user, year)
             assert sorted(r['receipt'] for r in web_ui.snapshot(year)['rows']) == [
                 '0017', '10004', '10005', '10006', 'A-102', 'A-103']
+            assert any(r['receipt'] == '10004' and r['money'] == 500 and 'amount' in r['manualFields'] for r in web_ui.snapshot(year)['rows'])
         assert set(originals) <= {p.read_bytes() for p in user.receipts.rglob('*.pdf')}
         return
     if case in ('history', 'standalone'):

@@ -315,7 +315,7 @@ def _report_stamp(raw_sha, wb, versions, contributors, *, changed):
             'changed': changed}
 
 
-def run_combined(scope, year, *, lock_owner=None):
+def run_combined(scope, year, *, lock_owner=None, moved=None):
     if not 1900 <= year <= 9998:
         raise ValueError('Invalid combined report year')
     scope.require()
@@ -351,6 +351,21 @@ def run_combined(scope, year, *, lock_owner=None):
             for source, (key, hashes) in _contributors(path).items():
                 prior_key, prior_hashes = required.get(source, (key, set()))
                 required[source] = (prior_key, prior_hashes | hashes)
+        if moved is not None:
+            account, publication, target_year, hashes = moved
+            target, = [row for row in _read(scope, account, target_year)[0]
+                       if row.publication == publication and row.hashes == set(hashes)]
+            expected = required.get((account, publication))
+            if (lock_owner is None or target_year == year or expected is None or expected[1] != target.hashes
+                    or any(publication in (row.publication, *row.aliases) for row in _read(scope, account, year)[0])):
+                raise ValueError('Unverified publication move')
+            catalog = _catalog(scope, account)
+            from src.sync_state import receipt_corrections
+            if any((event := receipt_corrections(catalog['documents'][sha]).get('receipt_date', {})).get('year') != year
+                   or event.get('target_year') != target_year or event.get('publication') != publication
+                   for sha in hashes):
+                raise ValueError('Unverified publication move')
+            required.pop((account, publication))
         previous.update({source: key for source, (key, _) in required.items()})
         accounts = []
         for folder in scope.accounts.iterdir():

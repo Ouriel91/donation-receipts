@@ -26,6 +26,8 @@ def fingerprint(row):
     # Changes in evidence or a regrouped donation require another confirmation.
     material = [row[k] for k in ('id','iso','number','receipt','money','tax','donor')]
     material.append(sorted(sorted(h.split(',')) for _,_,h in row['sources']))
+    if row.get('reportingCorrection'):
+        material.append(row['reportingCorrection'])
     return digest(json.dumps(material, sort_keys=True).encode())
 
 

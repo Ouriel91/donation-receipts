@@ -497,6 +497,8 @@ def apply_full_report(wb, rows, entries, state, receipts_dir, account, root, *, 
         _apply_primary_layout(ws, skip_rows=skip)
     if SOURCE_SHEET in wb:
         for row in wb[SOURCE_SHEET].iter_rows(min_row=2):
+            if all(cell.value is None and cell.hyperlink is None for cell in row):
+                continue
             link = row[0].hyperlink
             reference = (link.target or link.location) if link else row[0].value
             owner = None
@@ -511,6 +513,8 @@ def apply_full_report(wb, rows, entries, state, receipts_dir, account, root, *, 
             _write_pdf_link(wb, row[2], owner, result, rows, entries, counts)
     if SOURCES in wb:
         for row in wb[SOURCES].iter_rows(min_row=2):
+            if all(cell.value is None and cell.hyperlink is None for cell in row):
+                continue
             owner = row[0].value
             if owner not in selected and not (finalize and owner not in rows):
                 continue

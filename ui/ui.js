@@ -109,58 +109,78 @@ function matchesIssue(r,filter=$('issue').value){
  if(filter==='duplicate')return !!r.duplicateReview
  return true
 }
+const editLabels={receipt_number:'מספר קבלה',amount:'סכום תרומה',receipt_date:'תאריך תרומה',
+ organization_name:'שם העמותה',registration_number:'מספר עמותה',tax_report_number:'מספר דיווח דיגיטלי',
+ donor_name:'שם התורם',donor_id:'תעודת זהות תורם'}
+function manualMark(row,key){return (row.manualFields||[]).includes(key)||key==='receipt_number'&&row.manualReceipt?' <small>הוזן ידנית</small>':''}
 function numberButton(r){
- const missing=!r.receipt.trim()
  const actions=[]
- if(r.duplicateReview&&!missing)
-  actions.push('<button class="link" data-duplicate-review="'+esc(r.id)+'">בדיקת כפילות</button>')
- const single=r.sources.length===1&&/^[a-f0-9]{64}$/.test(r.sources[0][2])
- if(missing||(single&&$('issue').value==='manualNumber'))
-  actions.push('<button class="link" data-number="'+esc(r.id)+'">'+(missing?'השלמת מספר':'תיקון מספר')+'</button>')
- return actions.join('<br>')
+ const label=!r.receipt.trim()?'השלמת מספר':r.money==null?'השלמת סכום':!r.iso?'השלמת תאריך':orgIssue(r)?'השלמת פרטי עמותה':'עריכת קבלה'
+ const attribute=!r.receipt.trim()?'data-number':'data-edit'
+ actions.push('<button class="link" title="עריכת קבלה" '+attribute+'="'+esc(r.id)+'">'+label+'</button>')
+ if(r.duplicateReview)actions.push('<button class="link" data-duplicate-review="'+esc(r.id)+'">בדיקת כפילות</button>')
+ return actions.join(' ')
 }
 async function numberDialog(row){
  const request={id:row.id,revision:state.revision,year:+$('year').value}
- const p=await api('number-preview',request)
- const [account,focus]=row.sources[0]
- if(request.year!==+$('year').value||page!=='home')return
- if(request.revision!==state.revision)throw Error('התצוגה התיישנה. רעננו ופתחו את הקבלה מחדש.')
+ let p,warning=''
+ try{p=await api('receipt-edit-preview',request)}catch(err){warning=err.message}
+ if(request.year!==+$('year').value||request.revision!==state.revision)return
  const dialog=document.createElement('dialog')
- dialog.innerHTML='<div class="stack"><h2>תיקון מספר קבלה</h2>מספר נוכחי • '+identifierText(row.receipt||'חסר')+
-  btn('numberPdf','פתיחת ה־PDF המקורי')+'<p>חילוץ מהמקור • '+identifierText(p.suggestion||'אין הצעה חד־משמעית')+
-  (p.token?' • אומת מול פרטי התרומה':'')+'</p>'+
-  (p.detail?'<p>'+esc(numberNotes[p.detail]||'נדרש אימות המקור')+'</p>':'')+
-  (p.warning?'<p role="alert">'+esc(p.warning)+'</p>':'')+
-  (p.edit_token?field('מספר לפי המקור','<input dir="ltr" maxlength="64" id="numberValue">')+
-   '<p>שינוי ידני יירשם כהחלטת משתמש. איחוד כפילויות דורש אישור נפרד.</p>':'')+
-  (p.token&&row.duplicateReview?btn('numberPair','בדיקת שתי הקבלות יחד'):'')+
-  (p.edit_token?btn('numberSave','אישור ושמירה','check',true):'')+btn('numberCancel','ביטול')+'</div>'
+ const originals=row.sources.flatMap(([account,publication,hashes])=>hashes.split(',').map(sha=>({account,sha})))
+ const refs=originals.map((source,i)=>'<button type="button" data-original="'+i+'">PDF מקורי '+(originals.length>1?i+1:'')+' • '+display(source.account)+'</button>').join(' ')
+ const selectedVerified=new Set()
+ const inputs=p?Object.entries(editLabels).map(([key,label])=>{
+  const id=key==='receipt_number'?'numberValue':'edit-'+key
+  const current=p.current[key]||''
+  const suggestions=[...new Set(p.sources.map(s=>s.fields[key]).filter(Boolean))]
+  const available=p.editable.includes(key)&&suggestions.length===1&&p.sources.every(s=>s.verified?.includes(key)&&s.fields[key]===suggestions[0])
+  const initial=!current&&key==='receipt_number'&&suggestions.length===1?suggestions[0]:current
+  if(available&&initial!==current&&initial===suggestions[0])selectedVerified.add(key)
+  const dir=['organization_name','donor_name'].includes(key)?'auto':'ltr'
+  const mode=key==='amount'?' inputmode="decimal"':['registration_number','donor_id'].includes(key)?' inputmode="numeric"':''
+  return '<div>'+field(label,'<input dir="'+dir+'" id="'+id+'" data-field="'+key+'" value="'+esc(initial)+'"'+mode+' '+(p.editable.includes(key)?'':'readonly')+'>')+
+   '<small>בדוח: '+identifierText(current||'חסר')+manualMark(row,key)+' • במקור: '+identifierText(suggestions.join(' / ')||'לא זוהה')+(p.editable.includes(key)?'':' • שדה מוגן')+'</small>'+(available&&suggestions[0]!==current?'<button type="button" class="link" data-use-extracted="'+key+'" data-value="'+esc(suggestions[0])+'">העתקת ערך מאומת</button>':'')+'</div>'
+ }).join(''):''
+ dialog.innerHTML='<div class="stack"><h2>עריכת קבלה</h2>'+refs+
+  (warning?'<p role="alert">'+esc(warning)+'</p><p>'+esc(row.org)+' • '+identifierText(row.number)+' • '+identifierText(row.receipt||'חסר מספר')+' • '+identifierText(row.day)+' • '+esc(price(row.money))+'</p>':'')+inputs+
+  (p?'<p>בדקו את הערכים במסמכי המקור. ייתכן שיידרש חישוב זכאות או בדיקה חוזרת של דיווח.</p><p id="editError" role="alert"></p>'+btn('numberSave','הצגת תיקון לאישור','check',true):'')+
+  btn('numberCancel','ביטול')+'</div>'
  document.body.append(dialog);dialog.showModal();dialog.onclose=()=>dialog.remove()
- if(p.edit_token)$('numberValue').value=p.suggestion||row.receipt
- click('numberPdf',()=>openPdf({id:row.id,year:request.year}))
+ for(const button of dialog.querySelectorAll('[data-original]'))button.onclick=guard(()=>openPdf(originals[+button.dataset.original]))
+ for(const input of dialog.querySelectorAll('[data-field]'))input.oninput=()=>selectedVerified.delete(input.dataset.field)
+ for(const button of dialog.querySelectorAll('[data-use-extracted]'))button.onclick=()=>{
+  const field=button.dataset.useExtracted
+  dialog.querySelector('[data-field="'+field+'"]').value=button.dataset.value
+  selectedVerified.add(field)
+ }
  click('numberCancel',()=>dialog.close())
- click('numberPair',async()=>{
-  dialog.close()
-  await previewDuplicates(account,focus)
- })
  click('numberSave',async()=>{
-  const value=$('numberValue').value.trim()
-  const verified=p.token&&value===p.suggestion
-  if(!value||value===row.receipt){
-   $('numberValue').setCustomValidity('הזינו מספר חדש לפי המקור')
-   $('numberValue').reportValidity()
-   $('numberValue').oninput=()=>$('numberValue').setCustomValidity('')
+  const fields=Object.fromEntries([...dialog.querySelectorAll('[data-field]:not([readonly])')].filter(el=>el.value.trim()!==p.current[el.dataset.field]).map(el=>[el.dataset.field,el.value.trim()]))
+  if(!Object.keys(fields).length){$('editError').textContent='לא שונו פרטים בקבלה';return}
+  const payload={...request,token:p.token,fields,verifiedFields:[...selectedVerified].filter(key=>key in fields)}
+  let proposal
+  $('numberSave').disabled=true;$('editError').textContent=''
+  try{proposal=await api('receipt-edit-propose',payload)}catch(err){$('editError').textContent=err.message;return}
+  finally{if($('numberSave'))$('numberSave').disabled=false}
+  if(!dialog.isConnected||!dialog.open||request.year!==+$('year').value||request.revision!==state.revision)return
+  if(proposal.comparison){
+   dialog.close()
+   const decision=await comparePair(proposal.account,proposal.comparison)
+   if(!decision)return
+   await publishPair({account:proposal.account,year:request.year,focus:proposal.focus,proposed:proposal.proposed,candidate:proposal.comparison.token,decision})
    return
   }
-  if(!confirm((verified?'אישור חילוץ מהמקור':'אישור הזנה ידנית')+' • '+value+'?'))return
-  dialog.close();lock(true)
+  const changes=Object.entries(proposal.changed).map(([key,value])=>editLabels[key]+': '+(proposal.current[key]||'חסר')+' ← '+value)
+  if(proposal.targetYear!==request.year)changes.push('התרומה תועבר לשנת '+proposal.targetYear+'. שני דוחות השנים והסכומים יעודכנו.')
+  if(proposal.possibleDuplicates.length)changes.push('נמצא חשד לכפילות ללא ראיה מספקת לאיחוד. השורות יישארו לבדיקה.')
+  if(!confirm(changes.join('\n')+'\nלאשר ולשמור?'))return
+  lock(true)
   try{
-   await api('number-save',{...request,token:verified?p.token:p.edit_token,value})
-  }finally{lock(false)}
-  await refresh()
-  message('המספר נשמר')
-  if(page==='home'&&request.year===+displayedYear&&state.rows?.some(r=>r.duplicateReview&&r.sources[0][0]===account&&r.sources[0][1]===focus))
-   await previewDuplicates(account,focus,true)
+   const result=await api('receipt-edit-save',{...payload,approval:proposal.approval})
+   dialog.close();await refresh();message('התיקון נשמר • גיבוי: '+result.snapshot)
+  }catch(err){$('editError').textContent=err.message}
+  finally{lock(false)}
  })
 }
 function receiptList(){
@@ -181,9 +201,9 @@ function draw(){
   option.text=option.dataset.label+' ('+filtered().filter(r=>matchesIssue(r,option.value)).length+')'
  }
  $('receipts').innerHTML=table(['עמותה ומספר','קבלה','תאריך','סכום','תיבת מקור או העלאה','סעיף 46',...(state.creditInfo.year>=2026?['דיווח דיגיטלי']:[]),'מקור ותיקון'],rows.map(r=>[
- '<b>'+esc(r.org)+'</b>'+(orgIssue(r)?' • לבדיקה':'')+'<br><small>'+identifierText(r.number)+'</small>',identifierText(r.receipt)+(r.manualReceipt?' <small>הוזן ידנית</small>':'')+'<br>'+numberButton(r),identifierText(r.day),identifierText(price(r.money)),r.sources.map(x=>display(x[0])).join(', ')+(r.sources.some(x=>x[0]==='manual')?'<br><small>תורם: '+esc(r.donor||'לא ידוע')+'</small>':''),
- '<span class="pill '+(r.eligible?'yes':'')+'">'+esc(eligibilityLabel(r))+'</span>'+eligibilityAction(r)+proofs(r.proof),...(state.creditInfo.year>=2026?[findingCell(r)]:[]),
- pdfButton(r.id)+issuerButtons(r)]),'אין קבלות תואמות')
+ '<b>'+esc(r.org)+'</b>'+manualMark(r,'organization_name')+(orgIssue(r)?' • לבדיקה':'')+'<br><small>'+identifierText(r.number)+'</small>'+manualMark(r,'registration_number'),(r.receipt?identifierText(r.receipt):'חסר מספר קבלה')+manualMark(r,'receipt_number'),(r.day?identifierText(r.day):'חסר תאריך')+manualMark(r,'receipt_date'),(r.money==null?'חסר סכום':identifierText(price(r.money)))+manualMark(r,'amount'),r.sources.map(x=>display(x[0])).join(', ')+(r.sources.some(x=>x[0]==='manual')?'<br><small>תורם: '+esc(r.donor||'לא ידוע')+'</small>':''),
+ '<span class="pill '+(r.eligible?'yes':'')+'">'+esc(eligibilityLabel(r))+'</span>'+eligibilityAction(r)+proofs(r.proof),...(state.creditInfo.year>=2026?[findingCell(r)+manualMark(r,'tax_report_number')]:[]),
+ pdfButton(r.id)+numberButton(r)+issuerButtons(r)]),'אין קבלות תואמות')
  if(running||busy||viewLoad)lock(busy)
 }
 function filtered(){return state.rows.filter(r=>!source||r.sources.some(x=>x[0]===source))}
@@ -308,8 +328,8 @@ function reviewBody(reasons){
   coverage.map(c=>'<p><bdi>'+display(c.account)+'</bdi> — '+(c.expected?
    'דוח מקור חסר. בדקו את דוח השנה והגיבוי לפני המשך הטיפול.':
    'אין דוח לשנה זו ולא נמצא תיעוד לפרסום קודם. אין כאן קבלה שממתינה לתיקון.')+'</p>').join('')):''
- return coveragePanel+(state.publicationPending?card('<h2>טיפול ממתין לפרסום</h2><p>סגרו קובצי Excel פתוחים ובדקו שהמקורות זמינים. אין צורך בסריקת דואר נוספת.</p>'+btn('resumeReview','המשך פרסום מקומי','check',true)):'')+card(reviewCounts()+'<div class="tabs">'+btn('reviewTab','לבדיקה • '+docs.length)+btn('potTab','הודעות לטיפול • '+items.filter(r=>!r[5]).length)+btn('historyTab','היסטוריה')+'</div><small>'+(manual?'מסמכים שהתקבלו ודורשים בירור. התור כולל גם מסמכים משנים אחרות.':'ההודעות עשויות לכלול קבלה על תרומה. פתחו את ההודעה המקורית ב־Gmail ובדקו את הקבלה. אם היא חסרה בדוח, הורידו את ה־PDF והוסיפו אותו דרך ״העלאת קבלות ידנית״. רק אחרי קליטה מוצלחת חזרו לכאן, בחרו ״נקלט״ ולחצו על ״שמירה״. לקבלה שכבר הייתה בדוח בחרו ״כבר קיים״.')+'</small><div id="reviewTable" class="scroll">'+
- (manual?table(['מקור','סיבה','מסמך'],docs.map(([a,why,ref,handle,sha,duplicate,donor])=>[display(a)+(a==='manual'?'<br><small>תורם: '+esc(donor||'לא ידוע')+'</small>':''),esc(reasons[why]||'יש להשוות למקור לפני הכללה בדוח'),(handle?pdfButton(handle,true):esc(ref))+(sha&&handle?'<button data-decide="'+esc(sha)+'" data-account="'+esc(a)+'" data-reason="'+esc(why)+'">טיפול במסמך</button>':'')+(duplicate?'<button data-duplicate="'+esc(duplicate)+'">אישור עותק זהה</button>':'')+(a==='manual'&&why==='missing_or_ambiguous_date_or_amount'?'<button data-retry="'+esc(ref)+'">ניסיון זיהוי חוזר</button>':'')]),'אין פריטים לבדיקה'):
+ return coveragePanel+(state.repairPending?card('<h2>פרסום תיקון נקטע</h2><p>יש לשחזר את הגיבוי המלא המשויך לפי delta-repair-pending.json לפני המשך העבודה.</p>'):'')+(state.publicationPending?card('<h2>טיפול ממתין לפרסום</h2><p>סגרו קובצי Excel פתוחים ובדקו שהמקורות זמינים. אין צורך בסריקת דואר נוספת.</p>'+btn('resumeReview','המשך פרסום מקומי','check',true)):'')+card(reviewCounts()+'<div class="tabs">'+btn('reviewTab','לבדיקה • '+docs.length)+btn('potTab','הודעות לטיפול • '+items.filter(r=>!r[5]).length)+btn('historyTab','היסטוריה')+'</div><small>'+(manual?'מסמכים שהתקבלו ודורשים בירור. התור כולל גם מסמכים משנים אחרות.':'ההודעות עשויות לכלול קבלה על תרומה. פתחו את ההודעה המקורית ב־Gmail ובדקו את הקבלה. אם היא חסרה בדוח, הורידו את ה־PDF והוסיפו אותו דרך ״העלאת קבלות ידנית״. רק אחרי קליטה מוצלחת חזרו לכאן, בחרו ״נקלט״ ולחצו על ״שמירה״. לקבלה שכבר הייתה בדוח בחרו ״כבר קיים״.')+'</small><div id="reviewTable" class="scroll">'+
+ (manual?table(['מקור','סיבה','מסמך'],docs.map(([a,why,ref,handle,sha,duplicate,donor,defaults,pair])=>[display(a)+(a==='manual'?'<br><small>תורם: '+esc(donor||'לא ידוע')+'</small>':''),esc(reasons[why]||'יש להשוות למקור לפני הכללה בדוח'),(handle?pdfButton(handle,true):esc(ref))+(pair?'<button data-review-pair="'+esc(pair.ids.join(','))+'">בדיקת כפילות</button>':'')+(sha&&handle?'<button data-decide="'+esc(sha)+'" data-account="'+esc(a)+'" data-reason="'+esc(why)+'">טיפול במסמך</button>':'')+(duplicate?'<button data-duplicate="'+esc(duplicate)+'">אישור עותק זהה</button>':'')+(a==='manual'&&why==='missing_or_ambiguous_date_or_amount'?'<button data-retry="'+esc(ref)+'">ניסיון זיהוי חוזר</button>':'')]),'אין פריטים לבדיקה'):
  table(['תאריך','מקור','הודעה','מצב טיפול'],rows.map(([day,title,status,n,url,done,a])=>[identifierText(day),display(a),url?'<a target="_blank" rel="noopener" href="'+esc(url)+'">'+esc(title||'פתיחה ב־Gmail')+'</a>':esc(title),
  '<select aria-label="מצב טיפול" id="status'+n+'">'+(statuses.includes(status)?'':'<option selected disabled>'+esc(status)+'</option>')+statuses.map(s=>'<option '+(s===status?'selected':'')+'>'+s+'</option>').join('')+'</select><button data-treat="'+n+'">שמירה</button>']),'אין הודעות להצגה'))+'</div>'+btn('reports','מעבר לדוחות','report'))+evidenceCenter()
 }
@@ -396,13 +416,18 @@ function bindTools(){
  $('content').onclick=guard(async e=>{
   const d=e.target.closest('button')?.dataset
   if(!d||busy||(running&&!d.pdf))return
-  if(d.duplicateReview){
-   const [account,focus]=state.rows.find(r=>r.id===d.duplicateReview).sources[0]
-   return previewDuplicates(account,focus)
+  if(d.duplicateReview||d.reviewPair){
+   const pair=d.reviewPair?state.review.map(r=>r[8]).find(p=>p?.ids?.join(',')===d.reviewPair):null
+   const row=state.rows.find(r=>r.id===(pair?.ids[1]||d.duplicateReview))
+   if(!row)return
+   const comparison=pair||row.duplicatePair
+   if(comparison&&!comparison.account)return compareProtectedPair(comparison)
+   const [account,focus]=row.sources[0]
+   return previewDuplicates(account,focus,false,comparison)
   }
-  if(d.number){
+  if(d.number||d.edit){
    lock(true)
-   try{await numberDialog(state.rows.find(r=>r.id===d.number))}finally{lock(false)}
+   try{await numberDialog(state.rows.find(r=>r.id===(d.number||d.edit)))}finally{lock(false)}
    return
   }
   if(d.finding){
@@ -680,7 +705,7 @@ function accounts(){
 }
 function review(){
  const manual=tab==='review', reasons={review_publication_pending:'טיפול ממתין לפרסום',candidate_duplicate_review:'חשד לכפילות',historical_duplicate_candidate:'חשד לכפילות עם קבלה קודמת',deferred_tax_year:'שנת מס אחרת',invalid_donation_amount:'סכום לא תקין',invalid_donation_date:'תאריך לא תקין',document_source_unavailable:'קובץ מקור חסר',review_required:'נדרשת בדיקה',source_report_missing:'דוח מקור חסר',unsupported_document:'מסמך לא מזוהה',organization_review:'נדרש זיהוי עמותה',ambiguous_receipt_identity:'מספר קבלה לא חד־משמעי',missing_or_ambiguous_date_or_amount:'תאריך או סכום חסר',ambiguous_donation_amount:'סכום לא חד־משמעי',duplicate_manual_receipt:'חשד לכפילות',unverified_source_or_date:'מקור או תאריך שלא אומתו'}
- return reviewBody({...reasons,possible_duplicate:'חשד לכפילות — בדקו את הדוחות והמקורות במסך הדוחות',ambiguous_cross_source_match:'נמצאה התאמה לא ודאית בין מקורות',unverified_donation_date:'תאריך התרומה לא אומת במסמך',manual_amount_review:'בדקו את הסכום מול הקבלה'})
+ return reviewBody({...reasons,repair_pending:'פרסום תיקון נקטע — נדרש שחזור הגיבוי המשויך',possible_duplicate:'חשד לכפילות — בדקו את שני מסמכי המקור',ambiguous_cross_source_match:'נמצאה התאמה לא ודאית בין חשבונות. פתחו את המסמך ובדקו את דוחות המקור לפני איחוד.',unverified_donation_date:'תאריך התרומה לא אומת במסמך',manual_amount_review:'בדקו את הסכום מול הקבלה'})
 }
 function historyPanel(){
  return card('<div class="line"><h2>היסטוריית הגשות</h2><span class="tag">כל שנות המס</span></div>'+
@@ -702,14 +727,16 @@ async function showHistory(){
 }
 
 function comparePair(account,pair){
+ const needsFill=pair.number&&pair.rows.some(row=>row[4]!==pair.number)
  const dialog=document.createElement('dialog')
  dialog.dataset.comparison=''
  dialog.innerHTML='<div class="stack"><h2>בדיקת כפילות</h2>'+
   '<p>תאריך וסכום זהים אינם הוכחה לכפילות. השוו את שני המסמכים. אם אין ודאות השאירו לבדיקה.</p>'+
-  pair.rows.map((row,i)=>'<button type="button" data-source="'+i+'">PDF • '+esc(row.join(' • '))+(pair.verified&&!i?' • יישאר בדוח':'')+'</button>').join('')+
+  pair.rows.map((row,i)=>'<button type="button" data-source="'+i+'">PDF • '+esc(row.join(' • '))+((pair.verified||pair.number)&&!i?' • התרומה שתישאר באיחוד':'')+'</button>').join('')+
   '<form method="dialog"><button value="">להשאיר לבדיקה</button> '+
   (pair.verified ? '<button disabled value="archive">המשך לאישור ארכיון</button>' :
-   pair.number ? '<button disabled value="fill">מילוי מספר קבלה בשתי השורות • '+esc(pair.number)+'</button>' :
+   pair.number ? '<button disabled value="fill-archive">'+(needsFill?'השלמת מספר ואיחוד':'אותה תרומה — איחוד')+' • '+esc(pair.number)+'</button> '+
+   '<button disabled value="fill-distinct">'+(needsFill?'השלמת מספר ושמירת שתי תרומות נפרדות':'שתי תרומות נפרדות')+'</button>' :
   '<button disabled value="distinct">שתי תרומות נפרדות</button> '+
   '<button disabled value="duplicate">אותה תרומה</button>')+'</form></div>'
  const seen=new Set()
@@ -726,22 +753,39 @@ function comparePair(account,pair){
  })
 }
 
-async function previewDuplicates(account,focus,afterSave=false){
+function compareProtectedPair(pair,reason='נדרש בירור של שיוך המקורות או של החלטה קודמת לפני איחוד.'){
+ const dialog=document.createElement('dialog')
+ dialog.innerHTML='<div class="stack"><h2>בדיקת כפילות</h2><p>'+esc(reason)+' התרומות יישארו בדוח עד לקבלת ראיה מתאימה.</p>'+
+  pair.ids.map((id,i)=>{const row=state.rows.find(r=>r.id===id);return row?'<div><b>'+esc(row.org)+' • '+esc(row.day)+' • '+esc(price(row.money))+'</b> • '+identifierText(row.receipt||'חסר מספר')+
+   row.sources.flatMap(([account,pub,hashes])=>hashes.split(',').map(sha=>'<button data-account="'+esc(account)+'" data-sha="'+esc(sha)+'">PDF '+display(account)+'</button>')).join(' ')+'</div>':''}).join('')+
+  btn('protectedClose','להשאיר לבדיקה')+'</div>'
+ document.body.append(dialog);dialog.showModal();dialog.onclose=()=>dialog.remove()
+ for(const button of dialog.querySelectorAll('[data-sha]'))button.onclick=guard(()=>openPdf({account:button.dataset.account,sha:button.dataset.sha}))
+ click('protectedClose',()=>dialog.close())
+}
+async function publishPair(request){
+ lock(true)
+ try{
+  const plan=await api('duplicate-preview',request)
+  const description=request.decision==='fill-distinct'?'לשמור את המספר ואת שתי התרומות בנפרד?':request.decision==='distinct'?'לשמור שתי תרומות נפרדות?':'לשמור את התיקון ולהעביר את השורה הכפולה לארכיון?'
+  if(!confirm(description))return
+  const result=await api('duplicate-approve',{...request,approval:plan.approval})
+  await refresh();message('הבדיקה נשמרה • גיבוי: '+result.snapshot)
+ }finally{lock(false)}
+}
+async function previewDuplicates(account,focus,afterSave=false,publishedPair=null){
  const year=+$('year').value
  lock(true)
  try{
   const request={account,year,focus}
   let plan=await api('duplicate-preview',request)
-  if(!plan.removed){
+  if(plan.candidates?.length||!plan.removed){
    for(const pair of plan.candidates||[]){
     const decision=await comparePair(account,pair)
-    if(!decision)continue
-    if(decision==='fill' && !confirm('אימתתם בשני מסמכי המקור את מספר הקבלה '+pair.number+'?'))return
-    Object.assign(request,{candidate:pair.token,decision})
-    plan=await api('duplicate-preview',request)
-    break
+    if(!decision)return
+    return await publishPair({...request,candidate:pair.token,decision})
    }
-   if(!request.decision&&focus)return afterSave?undefined:message('אין זוג מאומת לאיחוד. השורות נשמרו לבדיקה.')
+   if(!request.decision&&focus)return publishedPair?compareProtectedPair(publishedPair,plan.blocked):afterSave?undefined:message('אין זוג מאומת לאיחוד. השורות נשמרו לבדיקה.')
    if(!request.decision)return message('לא בוצע תיקון. עדיין ייתכנו כפילויות לבדיקה.')
   }
   if(focus&&plan.removed&&!request.decision){

@@ -51,6 +51,7 @@ src/organization_enrichment.py
 src/pdf_donation_validator.py
 src/pdf_text_extractor.py
 src/potential_receipts.py
+src/published_edit.py
 src/private_runtime.py
 src/product.py
 src/providers/email_provider.py

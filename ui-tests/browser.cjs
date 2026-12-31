@@ -63,10 +63,10 @@ let step='launch'
   rows[0].receipt=''
   await p.evaluate(()=>refresh())
   assert.equal(await p.getByRole('button',{name:'השלמת מספר',exact:true}).count(),1)
-  await p.route('**/number-preview',r=>r.fulfill({json:{suggestion:'0017',warning:'המספר מוגן בעקבות החלטה קודמת.'}}))
+  await p.route('**/receipt-edit-preview',r=>r.fulfill({status:400,json:{error:'המספר מוגן בעקבות החלטה קודמת.'}}))
   await p.click('[data-number]')
   assert.match(await p.innerText('dialog'),/החלטה קודמת/)
-  assert.match(await p.innerText('dialog'),/0017/)
+  assert.equal(await p.locator('dialog [data-original]').count(),1)
   assert.equal(await p.locator('#numberSave').count(),0)
   await p.click('#numberCancel')
   rows[0].receipt=originalNumber
@@ -310,7 +310,7 @@ async function correction(browser,origin){
  await displayed(2025)
  assert(await p.evaluate(()=>state.publishedSnapshotMatches))
  assert.equal(await missing.count(),2)
- assert.equal(await p.locator('[data-duplicate-review]').count(),0)
+ assert.equal(await p.locator('[data-duplicate-review]').count(),2)
  assert.deepEqual(requests.filter(a=>a!=='/status'),['/view'])
  step='installed year navigation'
  await p.selectOption('#year','2024')
@@ -332,59 +332,57 @@ async function correction(browser,origin){
  await p.click('#refresh')
  await displayed(2025)
  assert.equal(await missing.count(),2)
- assert(!requests.some(a=>a==='/quality'||a==='/history-preview'||a==='/number-preview'||a==='/duplicate-preview'))
+ assert(!requests.some(a=>a==='/quality'||a==='/history-preview'||a==='/receipt-edit-preview'||a==='/duplicate-preview'))
 
- step='installed focused number preview'
+ step='installed focused editor cancellation'
  await missing.first().click()
  assert.equal(await p.inputValue('#numberValue'),'0017')
- assert.equal(requests.filter(a=>a==='/number-preview').length,1)
+ assert.equal(requests.filter(a=>a==='/receipt-edit-preview').length,1)
  assert(!requests.includes('/duplicate-preview'))
- step='installed pair comparison'
- await p.click('#numberPair')
- async function readBoth(choice){
-  const action=p.locator('button[value="'+choice+'"]')
-  assert(await action.isDisabled())
-  for(const i of [0,1]){
-   const received=p.waitForResponse(r=>r.url()===origin+'/pdf')
-   const opened=p.waitForEvent('popup')
-   await p.locator('[data-source="'+i+'"]').click()
-   const source=await received
-   assert(source.ok())
-   assert((await source.body()).toString('ascii',0,5)==='%PDF-')
-   await (await opened).close()
-  }
-  await action.click()
- }
- step='installed pair PDF verification and fill'
- await readBoth('fill')
- await p.waitForSelector('button[value="archive"]')
+ await p.click('#numberSave')
+ await p.waitForSelector('dialog[data-comparison]')
  await p.click('dialog button[value=""]')
- await p.waitForFunction(()=>!busy)
- assert.equal(await missing.count(),0)
- assert.equal(requests.filter(a=>a==='/duplicate-approve').length,1)
- assert(confirmations.some(text=>text.includes('האיחוד ידרוש אישור נפרד')))
- assert(!confirmations.some(text=>text.includes('יועברו לארכיון')))
+ assert.equal(await missing.count(),2)
+ assert.equal(requests.filter(a=>a==='/duplicate-approve').length,0)
  await p.selectOption('#issue','')
  assert.equal(await p.locator('#receipts tbody tr').count(),7)
- assert.equal(await p.locator('[data-duplicate-review]').count(),2)
 
- step='installed unrelated corrections'
+ step='installed unrelated corrections while duplicate unresolved'
  for(const n of [2,3]){
   const before=requests.filter(a=>a==='/duplicate-preview').length
-  await p.selectOption('#issue','manualNumber')
-  await p.locator('tr').filter({hasText:'1000'+n}).locator('[data-number]').click()
+  await p.locator('tr').filter({hasText:'1000'+n}).locator('[data-edit]').click()
   await p.fill('#numberValue','A-10'+n)
   await p.click('#numberSave')
   await p.waitForFunction(value=>!busy&&state.rows.some(r=>r.receipt===value),'A-10'+n)
   assert.equal(requests.filter(a=>a==='/duplicate-preview').length,before)
  }
- step='installed explicit archive approval'
+ step='installed healthy amount correction'
+ await p.locator('tr').filter({hasText:'10004'}).locator('[data-edit]').click()
+ await p.fill('#edit-amount','500')
+ await p.click('#numberSave')
+ await p.waitForFunction(()=>!busy&&state.rows.some(r=>r.receipt==='10004'&&r.money===500&&r.manualFields.includes('amount')))
+ assert.match(await p.locator('tr').filter({hasText:'10004'}).innerText(),/הוזן ידנית/)
+
+ step='installed Review screen comparison and atomic archival'
  await p.reload()
  await displayed(2025)
- await p.locator('[data-duplicate-review]').first().click()
- await readBoth('archive')
+ await p.click('#n-review')
+ await p.locator('#reviewTable [data-review-pair]').first().click()
+ const action=p.locator('button[value="fill-archive"]')
+ assert(await action.isDisabled())
+ for(const i of [0,1]){
+  const received=p.waitForResponse(r=>r.url()===origin+'/pdf')
+  const opened=p.waitForEvent('popup')
+  await p.locator('[data-source="'+i+'"]').click()
+  const source=await received
+  assert(source.ok())
+  assert((await source.body()).toString('ascii',0,5)==='%PDF-')
+  await (await opened).close()
+ }
+ await action.click()
  await p.waitForFunction(()=>!busy&&state.rows.length===6)
- assert(confirmations.some(text=>text.includes('יועברו לארכיון')))
+ assert.equal(await p.locator('#reviewTable [data-review-pair]').count(),0)
+ await p.click('#n-home')
  assert.equal(await p.locator('[data-duplicate-review]').count(),0)
  assert.equal(await p.locator('[data-number]').count(),0)
  assert.deepEqual(await p.evaluate(()=>state.rows.map(r=>r.receipt).sort()),

@@ -11,7 +11,7 @@ const [checkoutArg, dataArg, python, repetitions = '3'] = process.argv.slice(2)
 const checkout = path.resolve(checkoutArg)
 const data = path.resolve(dataArg)
 assert(lstatSync(data).isDirectory())
-assert.equal(readFileSync(path.join(data, '.synthetic-browser-profile'), 'ascii'), 'receipt-ui-seven-years-v1')
+assert.equal(readFileSync(path.join(data, '.synthetic-browser-profile'), 'ascii'), 'receipt-ui-seven-years-v2')
 const work = mkdtempSync(path.join(os.tmpdir(), 'receipt-ui-profile-'))
 const backup = path.join(work, 'seed')
 const counts = {2020: 38, 2021: 62, 2022: 81, 2023: 101, 2024: 120, 2025: 139, 2026: 155}
@@ -106,6 +106,20 @@ async function profile(index) {
   } else {
    results.saveMs = null
   }
+  const reviewStart=now()
+  await warm.click('#n-review')
+  await warm.locator('#reviewTable').waitFor()
+  results.reviewMs=ms(reviewStart)
+  const duplicateStart=now()
+  const reviewAction=warm.locator('#reviewTable [data-review-pair]')
+  if(await reviewAction.count())await reviewAction.first().click()
+  else {
+   await warm.click('#n-home')
+   await warm.locator('[data-duplicate-review]').first().click()
+  }
+  await warm.locator('dialog[data-comparison]').waitFor({timeout:60000})
+  results.duplicateReviewMs=ms(duplicateStart)
+  await warm.click('dialog button[value=""]')
   results.qualityRequests = requests.filter(request => request === '/quality').length
   console.log(JSON.stringify(results))
  } finally {

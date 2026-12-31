@@ -77,6 +77,25 @@ def correction_error(exc):
         'Invalid receipt number': 'נדרש מספר קבלה חדש ותקין כפי שמופיע במקור',
         'Account workbook missing': 'דוח החשבון חסר.',
         'Donation year mismatch': 'שנת התרומה אינה תואמת לדוח.',
+        'Protected original/copy evidence': 'קיימים סימני מקור/העתק מוגנים או סותרים. נדרש בירור לפי מסלול מקור/העתק בדוחות.',
+        'Protected publication': 'הקבלה קשורה לאישור היסטורי, לשיוך מקור מוגן או לשורה שאינה מנוהלת. פתחו את המקורות ואת דוח החשבון לבירור.',
+        'Protected move': 'לא ניתן להעביר שורה עם ארכיון היסטורי או נוסחאות מוגנות. בדקו את דוח החשבון לפני שינוי החודש או השנה.',
+        'Protected eligibility evidence': 'ראיות הזכאות בדוח מוגנות. נדרש בירור במסך העמותות לפני שינוי העמותה או התאריך.',
+        'Protected reporting evidence': 'שדה הדיווח בדוח מוגן. בדקו את אישור הדיווח לפני שינוי.',
+        'Invalid verified correction': 'הערך אינו תואם לחילוץ המאומת מכל המקורות. בדקו את המסמך או בחרו הזנה ידנית.',
+        'Invalid receipt fields': 'הזינו ערכים תקינים בשדות הניתנים לעריכה.',
+        'Invalid donation date': 'הזינו תאריך תרומה תקין שאינו בעתיד.',
+        'Invalid donation amount': 'הזינו סכום חיובי עם עד שתי ספרות אחרי הנקודה.',
+        'Invalid donation date or amount': 'נדרשים תאריך וסכום תקינים.',
+        'Invalid registration number': 'הזינו מספר עמותה תקין.',
+        'Invalid donor identifier': 'הזינו מספר מזהה תורם תקין.',
+        'Missing organization': 'יש להזין שם עמותה או מספר עמותה.',
+        'No receipt changes': 'לא שונו פרטים בקבלה.',
+        'Unverified publication move': 'לא ניתן לאמת את המעבר בין דוחות השנים. יש לבדוק את הגיבוי המשויך.',
+        'inconsistent': 'פרטי המסמך אינם תואמים לפרטי התרומה שפורסמו.',
+        'source_identity_mismatch': 'פרטי הארגון, התאריך או הסכום במסמך שונים מהדוח. פתחו עריכת קבלה לבירור.',
+        'multiple_amounts': 'נמצאו כמה סכומים במסמך. בדקו את סכום התרומה במקור.',
+
     }
     code = 'Workbook locked - close Excel' if isinstance(exc, PermissionError) else getattr(exc, 'code', str(exc))
     return messages.get(code, 'לא ניתן לאמת את השורות. בדקו את המקורות והחלטות הבדיקה.')
@@ -187,6 +206,16 @@ def _inspect(scope, account, year, state, queue, entry, key, owners, ws, n, cach
                         and digest(path.read_bytes()) == sha):
                     result['issuer'] = proposal['registry']['registration_number']
                 result['review_issuer'] = True
+    from src.receipt_deduplication import receipt_amount
+    totals = {receipt_amount(fresh.amount) for fresh, _, _, _ in evidence if fresh.payment_total_verified or fresh.explicit_amount_verified}
+    if len(totals) == 1 and None not in totals and receipt_amount(meta.amount) not in totals:
+        result['amount_issue'] = 'verified_total_differs'
+    else:
+        from src.receipt_metadata_extractor import QUANTITY_AMOUNT_REVIEW
+        if any(QUANTITY_AMOUNT_REVIEW in fresh.notes for fresh, _, _, _ in evidence):
+            result['amount_issue'] = 'quantity_like_amount'
+        elif any(proof['multiple_amounts'] or not fresh.amount for fresh, proof, _, _ in evidence):
+            result['amount_issue'] = 'amount_evidence_uncertain'
     if not docs or len(evidence) != len(docs):
         issues.append('missing_source')
     numbers = {v for _, proof, _, _ in evidence for v in proof['receipt_numbers']}
@@ -312,6 +341,8 @@ def inspect_book(scope, account, year, wb, entries, rows, state, queue, fingerpr
             counts[result['detail']] += 1
         if coord in duplicates:
             result['duplicate'] = True
+        if result.get('amount_issue'):
+            counts[result['amount_issue']] += 1
         if result.get('identifier_conflict'):
             counts['identifier_conflict'] += 1
         if {'missing_registration','invalid_registration'} & set(result['issues']):

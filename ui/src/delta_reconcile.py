@@ -38,7 +38,7 @@ def _snapshot(scope, paths, token):
     return folder.name
 
 
-def _review_pairs(wb, rows, entries, state, queue, base, year, fingerprint, focus):
+def _review_pairs(wb, rows, entries, state, queue, base, year, fingerprint, focus, proposed=None, blocks=None):
     """Return isolated, source-bound incomplete pairs for human comparison only."""
     from collections import defaultdict, Counter
     from src.delta_sync import all_rows
@@ -51,80 +51,111 @@ def _review_pairs(wb, rows, entries, state, queue, base, year, fingerprint, focu
 
     coords = {(ws.title, n): key for key, (ws, n) in rows.items()}
     active = all_rows(wb)
-    records = [(Path(str(i)), metadata(*pair)) for i, pair in enumerate(active.values())]
     keys = [coords.get(coord) for coord in active]
+    records = [(Path(str(i)), metadata(*pair)) for i, pair in enumerate(active.values())]
+    if proposed is not None:
+        records[keys.index(focus)][1].receipt_number = proposed
     groups = defaultdict(list)
-    for group in consolidate_receipts(records):
+    for i, group in enumerate(consolidate_receipts(records)):
         if group.suspected_group:
-            groups[group.suspected_group].extend(keys[int(path.name)] for path in group.sources)
+            groups[('suspected', group.suspected_group)].extend(keys[int(path.name)] for path in group.sources)
+        elif focus is not None and len(group.sources) == 2:
+            groups[('matched', i)].extend(keys[int(path.name)] for path in group.sources)
     ownership = Counter(doc for entry in entries.values() for doc in entry['documents'])
+
+    def reject(reason):
+        if blocks is not None:
+            blocks.append(reason)
+        return None
 
     def evidence(key):
         entry = entries[key]
         ws, n = rows[key]
         published = metadata(ws, n)
         core = _identity(published)
-        if (core[1] or not core[0] or not core[2] or core[2].year != year or not core[3]
+        if (not core[0] or not core[2] or core[2].year != year or not core[3]
                 or published.tax_report_number or len(entry['documents']) != 1
                 or not entry.get('owned_source_fields') or entry.get('historical_review')
                 or entry.get('historical_manual_conflicts') or entry.get('identifier_approvals')
                 or entry.get('reviewed_oc_pair') or entry.get('historical_publication_ids')):
-            return
+            return reject('Protected decision' if not published.tax_report_number else 'Protected reporting evidence')
         cols = _report_field_columns(ws)
         for field in ('registration_number','receipt_number','receipt_date','amount','tax_report_number','donor_id'):
             if field not in cols:
-                return
+                return reject('protected_cells')
             cell = ws.cell(n, cols[field])
             if (cell.comment or cell.data_type in ('f','b','e')
                     or not cell.value and entry.get('managed', {}).get(COLUMN_HEADERS_HE[field])):
-                return
+                return reject('protected_cells')
         sha, = entry['documents']
         item = state['documents'].get(sha, {})
         queued = queue['documents'].get(sha)
         if (ownership[sha] != 1 or not item.get('metadata') or item.get('logical_id') != key
-                or queued and queued.get('stage') != 'published'):
-            return
+                or item.get('publication_pending')
+                or queued and queued.get('stage') != ('extracted' if base.name == 'manual' else 'published')):
+            return reject('ownership_mismatch')
         for source in (item, queued or {}):
             if (source.get('review_decision') or source.get('verified_identifier_updates')
                     or source.get('donation_amount_override') is not None
                     or source.get('donation_date_override') is not None):
-                return
+                return reject('prior_review')
         paths = document_paths(base.parent, base.name, state, [sha])
         if len(paths) != 1 or paths[0].suffix.lower() != '.pdf':
-            return
-        fresh = _extract_row(paths[0], base.name, None, year)
+            return reject('source_path_or_hash')
+        if base.name == 'manual':
+            from src.manual_receipts import _inspect as inspect_manual
+            fresh, error = inspect_manual(paths[0], paths[0].read_bytes(), year, source_name='sample.pdf')
+            if error:
+                return reject('Protected decision')
+        else:
+            fresh = _extract_row(paths[0], base.name, None, year, source_name='sample.pdf')
         proof = receipt_source_evidence(paths[0], fresh)
         number = fresh.receipt_number
-        if (proof['sha256'] != sha or proof['multiple_amounts']
+        if (proof['sha256'] != sha or (core[1] and core[1] != number and not (key == focus and proposed == number))
+                or key == focus and proposed is not None and proposed != number or proof['multiple_amounts']
                 or proof['receipt_numbers'] != ([number] if number else [])
                 or any(note in fresh.notes for note in IDENTIFIER_REVIEW_NOTES.values())
                 or 'תאריך מתוך שם הקובץ' in fresh.notes):
-            return
+            return reject('source_identity_mismatch' if not proof['multiple_amounts'] else 'multiple_amounts')
         for meta in (fresh, effective_metadata(item)):
             expected = (core[0], number or None, *core[2:]) if meta is fresh else core
             if (_identity(meta) != expected or meta.tax_report_number or meta.donor_id != published.donor_id):
-                return
-        if number and (not isinstance(entry.get('managed'), dict)
-                       or ws.cell(n, cols['receipt_number']).value not in (None, '')
-                       or any(source.get('metadata', {}).get('receipt_number')
-                              for source in (item, queued or {}))):
-            return
-        return sha, fresh
+                return reject('source_identity_mismatch')
+        if (not isinstance(entry.get('managed'), dict)
+                or str(entry['managed'].get(COLUMN_HEADERS_HE['receipt_number'], published.receipt_number) or '') != published.receipt_number):
+            return reject('protected_cells')
+        if queued and queued.get('metadata') and (_identity(effective_metadata(queued)) != core
+                or effective_metadata(queued).donor_id != published.donor_id
+                or effective_metadata(queued).tax_report_number != published.tax_report_number):
+            return reject('queue_mismatch')
+        from src.sync_workbook import _oc_source_names
+        return sha, fresh, _oc_source_names(paths[0], base.name, item)
 
     order = {ws.title: i for i, ws in enumerate(wb)}
     reserved = {proof[role] for proof in state.get('reviewed_oc_pairs', {}).values()
                 for role in ('original', 'copy')}
     for pair in groups.values():
-        if (len(pair) != 2 or None in pair or reserved.intersection(pair)
-                or focus is not None and focus not in pair):
+        if focus is not None and focus not in pair:
+            continue
+        if len(pair) != 2 or None in pair or reserved.intersection(pair):
+            reject('Group review required')
             continue
         pair.sort(key=lambda key: (order[rows[key][0].title], rows[key][1]))
         sources = [evidence(key) for key in pair]
-        if not all(sources) or not _consistent_optional_fields([meta for _, meta in sources]):
+        if not all(sources):
             continue
-        hashes = [sha for sha, _ in sources]
-        numbers = {meta.receipt_number for _, meta in sources}
+        if not _consistent_optional_fields([meta for _, meta, _ in sources]):
+            reject('source_identity_mismatch')
+            continue
+        hashes = [sha for sha, _, _ in sources]
+        numbers = {meta.receipt_number for _, meta, _ in sources}
+        from src.sync_workbook import _reissue_name_check
+        if _reissue_name_check([names for _, _, names in sources],
+                               [(Path(sha), meta) for sha, meta, _ in sources]) != 'PLAIN':
+            reject('Protected original/copy evidence')
+            continue
         if len(numbers) != 1 or len(set(hashes)) != 2:
+            reject('source_identity_mismatch')
             continue
         number = numbers.pop()
         token = digest(json.dumps([fingerprint, pair, hashes, number]).encode())
@@ -150,7 +181,7 @@ def validate_edit(scope, account, year, published, value):
             raise ValueError('Cross-account review')
 
 
-def check_report_access(scope, year, path):
+def check_report_access(scope, year, path, *, allow_missing=False):
     marker = safe_path(scope.runtime / 'delta-repair-pending.json')
     combined = annual_report(scope.reports, 'combined', year)
     legacy = safe_path(combined.with_name(f'donation_summary_{year}.xlsx'))
@@ -161,15 +192,15 @@ def check_report_access(scope, year, path):
     if any(book.with_name('~$' + name).exists()
                              for book in (path, combined, legacy) for name in (book.name, book.name[2:])):
         raise ValueError('Workbook locked - close Excel')
-    if not path.is_file():
+    if not allow_missing and not path.is_file():
         raise ValueError('Account workbook missing')
     return combined, legacy, marker
 
 
 def reconcile(scope, account, year, approve=None, *, candidate=None, decision=None,
-              historical=None, edit=None, focus=None, quality=False):
+              historical=None, edit=None, focus=None, quality=False, proposed=None):
     preview = historical == []
-    if account != 'manual' or historical is None:
+    if account != 'manual':
         account = identifier(account)
         scope.require_account(account)
     else:
@@ -199,22 +230,28 @@ def reconcile(scope, account, year, approve=None, *, candidate=None, decision=No
         if focus is not None and (not isinstance(focus, str) or focus not in rows or historical is not None):
             raise ValueError('Preview changed')
 
+        if proposed is not None and (focus is None or not isinstance(proposed, str) or not proposed):
+            raise ValueError('Preview changed')
+
         def describe(key):
             meta = metadata(*rows[key])
             return [*previous[key], meta.organization_name, meta.registration_number,
                     meta.receipt_number or '—', meta.receipt_date, meta.amount]
 
         original_amounts = {key: metadata(*pair).amount for key, pair in rows.items()}
+        original_numbers = {key: metadata(*pair).receipt_number for key, pair in rows.items()}
+        original_sources = {sha: key for key, entry in entries.items() for sha in entry['documents']}
         dependencies = [combined, legacy, scope.registry, scope.accounts / account / 'config.json']
         inputs = [digest(before), state, queue, account, year,
                   [digest(file.read_bytes()) if file.exists() else None for file in map(safe_path, dependencies)]]
-        fingerprint = digest(json.dumps(inputs, sort_keys=True).encode())
+        fingerprint = digest(json.dumps(inputs if proposed is None else [*inputs, proposed], sort_keys=True).encode())
         base = scope.receipts / account
         selected = None
         candidates = []
         pair_block = None
+        pair_blocks = []
         correction = manual_edit = None
-        verify_versions = historical is not None or focus is not None and decision == 'fill'
+        verify_versions = historical is not None or focus is not None
         if verify_versions:
             watched = [path, catalog_path, queue_path, *dependencies]
             def versions():
@@ -265,14 +302,14 @@ def reconcile(scope, account, year, approve=None, *, candidate=None, decision=No
             decision = 'fill'
             candidate = digest(json.dumps(historical).encode())
         for handle, pair, hashes, number in (() if historical is not None else
-                _review_pairs(wb, rows, entries, state, queue, base, year, fingerprint, focus)):
+                _review_pairs(wb, rows, entries, state, queue, base, year, fingerprint, focus, proposed, pair_blocks if focus else None)):
             if number and focus is not None:
                 # The inline fill keeps the verified-number protections for both
                 # sources, including cross-account matches and reviewed cells.
                 from src.historical_review import inspect_book
                 group, offers = inspect_book(scope, account, year, wb, entries, rows, state, queue,
                                              fingerprint, tuple(pair))
-                if set(offers.values()) != {(key, number) for key in pair}:
+                if set(offers.values()) != {(key, number) for key in pair if not metadata(*rows[key]).receipt_number}:
                     if any(row.get('reason') == 'cross_account_review' for row in group['rows']):
                         pair_block = 'Cross-account review'
                     else:
@@ -281,23 +318,27 @@ def reconcile(scope, account, year, approve=None, *, candidate=None, decision=No
                     if candidate == handle:
                         raise ValueError(pair_block)
                     continue
-            candidates.append(dict(token=handle, rows=[describe(k) for k in pair], hashes=hashes))
+            candidates.append(dict(token=handle, rows=[describe(k) for k in pair], hashes=hashes,
+                                   publications=pair))
             if number:
                 candidates[-1]['number'] = number
             if candidate == handle:
                 correction = number
                 selected = pair
         if candidate is not None or decision is not None:
-            if not selected or decision not in (('fill',) if correction else ('distinct', 'duplicate')):
+            if not selected or decision not in (('fill', 'fill-archive', 'fill-distinct', 'distinct') if correction else ('distinct', 'duplicate')):
                 raise ValueError('Preview changed')
-        if correction:
-            # Separate publication. Only a later, ordinary duplicate preview can archive.
+        removed = 0
+        archive_filled = bool(correction and decision == 'fill-archive')
+        if correction and decision != 'distinct':
             from src.report_layout import _report_field_columns
             from src.sync_workbook import COLUMN_HEADERS_HE
             removed = 0
             for key in selected:
                 value = correction[key] if historical is not None else correction
                 ws, n = rows[key]
+                if historical is None and metadata(ws, n).receipt_number == value:
+                    continue
                 ws.cell(n, _report_field_columns(ws)['receipt_number']).value = value
                 entries[key]['managed'][COLUMN_HEADERS_HE['receipt_number']] = value
                 sha, = entries[key]['documents']
@@ -305,25 +346,26 @@ def reconcile(scope, account, year, approve=None, *, candidate=None, decision=No
                     source = catalog['documents'].get(sha)
                     if source and source.get('metadata'):
                         source['metadata']['receipt_number'] = value
-        else:
+        if not correction or archive_filled:
             if focus is not None:
                 identities = {k: (describe(k), list(entries[k]['documents'])) for k in rows}
             removed = filter_verified_pdf_rows(wb, entries, rows, state, base, year=year,
                                                confirmed_pair=selected if decision == 'duplicate' else None, focus=focus)
             if selected:
-                if (removed != int(decision == 'duplicate') or selected[0] not in rows
+                if (removed != int(decision in ('duplicate', 'fill-archive')) or selected[0] not in rows
                         or (selected[1] in rows) != (decision == 'distinct')):
                     raise ValueError('Preview changed')
             elif not removed:
                 if approve:
                     raise ValueError('Preview changed')
-                if pair_block and not candidates:
-                    raise ValueError(pair_block)
+                if not candidates and (pair_block or pair_blocks):
+                    from src.historical_review import correction_error
+                    return dict(removed=0, blocked=correction_error(ValueError(pair_block or pair_blocks[0])))
                 return dict(removed=0, candidates=candidates) if candidates else {'removed': 0}
         comparisons = []
         changes = []
         amounts = []
-        retained = set(selected) if decision in ('distinct', 'fill') else set()
+        retained = set(selected) if decision in ('distinct', 'fill', 'fill-distinct') else set()
         for key, entry in entries.items():
             for old in entry.get('historical_publication_ids', []):
                 if old in previous and old not in rows:
@@ -351,23 +393,32 @@ def reconcile(scope, account, year, approve=None, *, candidate=None, decision=No
                     item['logical_id'] = key
         token = digest(json.dumps([fingerprint, changes, entries, candidate, decision, focus], sort_keys=True).encode())
         if historical is None and approve is None:
-            return {'removed': removed, 'archive_to_survivor': changes, 'approval': token,
-                    'amounts': amounts, 'comparisons': comparisons}
+            result = {'removed': removed, 'archive_to_survivor': changes, 'approval': token,
+                      'amounts': amounts, 'comparisons': comparisons}
+            if candidates:
+                result['candidates'] = candidates
+            return result
         if historical is None and approve != token:
             raise ValueError('Preview changed')
         if selected:
             from datetime import datetime, timezone
-            record = dict(action=decision, pair=candidate, publications=selected,
+            record = dict(action='distinct' if decision == 'fill-distinct' else decision, pair=candidate, publications=selected,
                           reviewed_at=datetime.now(timezone.utc).isoformat())
             if manual_edit:
-                record.update(origin='manual_entry', before=manual_edit['current'], after=manual_edit['value'])
+                record.update(origin='manual_entry', field='receipt_number', before=manual_edit['current'], after=manual_edit['value'])
             for key in retained:
                 for sha in entries[key]['documents']:
                     for catalog in (state, queue):
                         source = catalog['documents'].get(sha)
                         if source:
                             source.setdefault('review_history', []).append(record)
-                            if decision == 'distinct':
+                            prior = original_sources.get(sha)
+                            current_number = source.get('metadata', {}).get('receipt_number', '')
+                            if prior in original_numbers and current_number != original_numbers[prior]:
+                                source['review_history'].append(dict(action='field_correction', field='receipt_number',
+                                    origin='manual_entry' if manual_edit else 'verified_extraction', before=original_numbers[prior],
+                                    after=current_number, source_sha256=sha, publication=prior, reviewed_at=record['reviewed_at']))
+                            if decision in ('distinct', 'fill-distinct'):
                                 source['review_decision'] = record
         write_sources(wb, entries, rows, state, scope.receipts, account)
         active_rows = rows
@@ -389,7 +440,7 @@ def reconcile(scope, account, year, approve=None, *, candidate=None, decision=No
         if verify_versions:
             from src.sync_state import document_paths
             if stamps != versions() or any(len(document_paths(scope.receipts, account, state,
-                                                               entries[k]['documents'])) != 1 for k in selected):
+                                                               entries[k]['documents'])) != len(entries[k]['documents']) for k in retained):
                 raise ValueError('Preview changed')
         new_bytes(marker, json.dumps({'snapshot': backup}).encode())
         replace_verified(path, before, wb, backup_dir=scope.runtime / 'report-backups' / account / str(year))

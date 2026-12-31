@@ -65,7 +65,8 @@ def _refresh_identifiers(entry, meta, year, *, published=None, replaceable=()):
             continue
         if field == 'tax_report_number' and published is not None and published.get(field) == '' and not after:
             after = meta.tax_confirmation_candidate
-        if ((field in entry.get('verified_identifier_updates', {}) and field not in replaceable)
+        if (field in receipt_corrections(entry)
+                or (field in entry.get('verified_identifier_updates', {}) and field not in replaceable)
                 or (published is not None and field not in published)):
             continue
         if field in replaceable and not (
@@ -645,7 +646,8 @@ def stage_saved_tax_layout(state, receipts_dir, account, config, years, *, fresh
         if ('metadata' not in item or item.get('tax_layout_revision') == 1
                 or item.get('stage') in {'review', 'review_existing', 'review_not_donation', 'review_deferred_year'}
                 or item.get('review_decision', {}).get('action') == 'distinct'
-                or 'tax_report_number' in item.get('verified_identifier_updates', {})):
+                or 'tax_report_number' in item.get('verified_identifier_updates', {})
+                or 'tax_report_number' in receipt_corrections(item)):
             continue
         old = effective_metadata(item)
         date = donation_date(old)
@@ -807,6 +809,18 @@ def catalog_documents(receipts_dir, account, root, config, *, refresh_year=None,
         atomic_json(path, state)
     emit('EXTRACTION', 'complete', source_pdfs_scanned=scanned, documents_extracted=extracted, catalog_documents=len(documents))
     return path, state
+
+
+def receipt_corrections(entry):
+    """Most recent explicit field decisions, including legacy number edits."""
+    result = {}
+    for event in entry.get('review_history', []):
+        field = event.get('field')
+        if not field and event.get('origin') == 'manual_entry':
+            field = 'receipt_number'
+        if field and event.get('origin') in ('manual_entry', 'verified_extraction'):
+            result[field] = event
+    return result
 
 
 def effective_metadata(entry):

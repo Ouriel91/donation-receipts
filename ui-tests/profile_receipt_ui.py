@@ -32,12 +32,13 @@ def seed(root):
         live.allowed_requests = set()
         return live
 
-    def write_pdf(path, year, i, receipt):
+    def write_pdf(path, year, i, receipt, match=None):
         path.parent.mkdir(parents=True, exist_ok=True)
+        identity_index = i if match is None else match
         lines = ('עמותה סינתטית', 'ע.ר. 580000001',
                  f"תרומה - מס' קבלה : {receipt}" if receipt else 'קבלה על תרומה',
-                 'תאריך ' + date(year, (i % 12) + 1, (i % 27) + 1).strftime('%d/%m/%Y'),
-                 f'סה"כ ₪{100 + i}.00')
+                 'תאריך ' + date(year, (identity_index % 12) + 1, (identity_index % 27) + 1).strftime('%d/%m/%Y'),
+                 f'סה"כ ₪{100 + identity_index}.00', f'מסמך סינתטי {i}')
         with pymupdf.open() as doc:
             page = doc.new_page()
             writer = pymupdf.TextWriter(page.rect)
@@ -64,19 +65,26 @@ def seed(root):
                 folder = scope.receipts / account
                 folder = folder / 'inbox' if account == 'manual' else folder / str(year) / '01_January'
                 receipt = '' if year == 2026 and i == count - 1 else str(100000 + i)
-                write_pdf(folder / f'sample-{year}-{i}.pdf', year, i, receipt)
+                matching = 0 if year == 2026 and i == 3 else None
+                if matching is not None:
+                    receipt = '100000'
+                write_pdf(folder / f'sample-{year}-{i}.pdf', year, i, receipt, matching)
             for account in ('primary', 'spouse'):
-                publish(scope.receipts, scope.reports, scope.accounts, account, year, scope.runtime,
-                        full_report=True, public_registry=scope.registry, user=scope.user,
-                        identity_scope=scope.identity_scope(account))
+                # Keep a previously published pair for the focused comparison
+                # journey, as in the existing production-reconciliation fixture.
+                with patch('src.sync_workbook._verified_identity_pairs', lambda *a, **kw: {}):
+                    publish(scope.receipts, scope.reports, scope.accounts, account, year, scope.runtime,
+                            full_report=True, public_registry=scope.registry, user=scope.user,
+                            identity_scope=scope.identity_scope(account))
             run_manual(scope, year)
             run_combined(scope, year)
             view = web_ui.snapshot(year)
             assert view['publicationTrusted'] and len(view['rows']) == count, (year, len(view['rows']))
             if year == 2026:
                 assert sum(not row['receipt'] for row in view['rows']) == 1
+                assert sum(row['duplicateReview'] for row in view['rows']) == 2
             print(f'{year} {count}', flush=True)
-    (root / '.synthetic-browser-profile').write_text('receipt-ui-seven-years-v1', encoding='ascii')
+    (root / '.synthetic-browser-profile').write_text('receipt-ui-seven-years-v2', encoding='ascii')
 
 
 def serve(root, profile):
@@ -126,7 +134,7 @@ if __name__ == '__main__':
     args = parser.parse_args()
     if args.mode == 'seed' and args.data.exists():
         parser.error('Seed requires a new directory')
-    if args.mode == 'serve' and (args.data / '.synthetic-browser-profile').read_text('ascii') != 'receipt-ui-seven-years-v1':
+    if args.mode == 'serve' and (args.data / '.synthetic-browser-profile').read_text('ascii') != 'receipt-ui-seven-years-v2':
         parser.error('Serve requires the generated synthetic installation')
     os.environ['LOCALAPPDATA'] = str(args.settings.resolve())
     for suffix in ('PRIVATE_ROOT', 'REGISTRY_ROOT', 'PREVIOUS_ROOT'):

@@ -491,7 +491,7 @@ def receipt_source_evidence(path, meta):
     """Receipt scope shared by historical Dedup and monthly link verification."""
     from src import receipt_summary as reader
     from src.hebrew_text_normalizer import normalize_hebrew_text
-    from src.receipt_metadata_extractor import receipt_numbers_in_text, receipt_amounts_in_text
+    from src.receipt_metadata_extractor import receipt_numbers_in_text, receipt_amounts_in_text, explicit_payment_totals
     from src.receipt_deduplication import _identity, receipt_amount
     raw = ''
     for extract in (reader.extract_text_from_pdf, reader.extract_text_from_pdf_pymupdf):
@@ -504,7 +504,7 @@ def receipt_source_evidence(path, meta):
     excluded = {meta.registration_number, meta.tax_report_number, meta.donor_id} - {''}
     numbers = receipt_numbers_in_text(raw, excluded) | receipt_numbers_in_text(normalize_hebrew_text(raw), excluded)
     identity_values = _identity(meta)
-    amounts = {receipt_amount(value) for value in receipt_amounts_in_text(raw)} - {None}
+    amounts = explicit_payment_totals(raw, normalize_hebrew_text(raw)) or ({receipt_amount(value) for value in receipt_amounts_in_text(raw)} - {None})
     source_fields={field:getattr(meta,field) for field in ('registration_number','receipt_number','receipt_date','amount')}
     if len(numbers)==1:source_fields['receipt_number']=next(iter(numbers))
     return {'sha256': digest(path.read_bytes()), 'source_fields':source_fields, 'receipt_numbers':sorted(numbers),
@@ -1799,7 +1799,10 @@ def enrich_candidates(wb, entries, rows, additions, root, live, config, stage, o
             # changing a generated official name is a deliberate human override.
             auto_name = (name_cell.value == managed[managed_name] if managed_name in managed else
                          name_cell.value in (None, '') or (recorded is not None and name_cell.value == recorded))
-            if official and auto_name and name_cell.comment is None and name_cell.data_type != 'f':
+            from src.sync_state import receipt_corrections
+            manual_name = any('organization_name' in receipt_corrections((source_state or {}).get('documents', {}).get(doc, {}))
+                              for doc in entry.get('documents', ()))
+            if official and auto_name and not manual_name and name_cell.comment is None and name_cell.data_type != 'f':
                 if entry.get('original_extracted_name') is None:
                     entry['original_extracted_name'] = recorded if recorded is not None else name_cell.value
                 if original_cell.value is None:
@@ -1963,7 +1966,7 @@ def apply_verified_tax_layout(entries, rows, state, receipts_base, year, *, corr
     from src.receipt_deduplication import receipt_amount
     from src.receipt_summary import _extract_row
     from src.report_layout import _report_field_columns
-    from src.sync_state import apply_tax_layout_metadata
+    from src.sync_state import apply_tax_layout_metadata, receipt_corrections
     owners = Counter(sha for key, entry in entries.items() if key in rows
                      for sha in set(entry.get('documents', ())))
     updated = 0
@@ -1976,6 +1979,7 @@ def apply_verified_tax_layout(entries, rows, state, receipts_base, year, *, corr
         item = state['documents'].get(sha, {})
         value = item.get('tax_layout_candidate')
         if (not value or owners[sha] != 1 or 'tax_report_number' in item.get('verified_identifier_updates', {})
+                or 'tax_report_number' in receipt_corrections(item)
                 or f'{sha}:tax_report_number' in entry.get('identifier_approvals', {})):
             continue
         col = _report_field_columns(ws).get('tax_report_number')
@@ -2029,6 +2033,14 @@ def refresh_published_rows(entries, rows, state, config, year):
         for sha in entry.get('documents', ()):
             source = state['documents'].get(sha, {})
             approved = source.get('verified_identifier_updates', {})
+            from src.sync_state import receipt_corrections
+            for field, event in receipt_corrections(source).items():
+                if field == 'amount':
+                    same = receipt_amount(event['after']) == receipt_amount(meta.amount)
+                else:
+                    same = event['after'] == getattr(meta, field, None)
+                if same:
+                    resolved.add(field)
             ledger = entry.get('identifier_approvals', {})
             for field, proof in approved.items():
                 if f'{sha}:{field}' not in ledger or field not in ('receipt_number', 'tax_report_number', 'amount'):
