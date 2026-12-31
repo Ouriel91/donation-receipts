@@ -20,7 +20,7 @@ The source correction and export paths recheck live evidence. Receipt publicatio
 |---|---|
 | `ui/web_ui.py` | `829c82e153e0668fd88c8110a691b7ad3cb1158a2f506b5741a7d6c75f53de76` |
 | `ui/ui.js` | `4309a111a390c31a0775c742e3e586c6c67f8863aa989813dd4caab62c55f753` |
-| `ui/src/delta_reconcile.py` | `3c32454e7342c9810c6dfd53126319a2f08e6cd7a640059a77a379cb2418d9a5` |
+| `ui/src/delta_reconcile.py` | `34c845bba1e6a9b32c39c6c1459111b2ace55d96533334e1fbfe153021e8164a` |
 | `ui/src/historical_review.py` | `2cb4c1ee4726ead6cb6dd5fd894baf54de31955c054cf6ceef6e628dcd2e02fe` |
 
 The optional offline diagnostic can be run locally from the installed app directory with `.\.venv\Scripts\python.exe -B -m src.delta_reconcile --historical`. It prints audit counts. Run it against an installation only when you intend to inspect its source files.

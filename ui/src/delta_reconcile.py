@@ -212,6 +212,7 @@ def reconcile(scope, account, year, approve=None, *, candidate=None, decision=No
         base = scope.receipts / account
         selected = None
         candidates = []
+        pair_block = None
         correction = manual_edit = None
         verify_versions = historical is not None or focus is not None and decision == 'fill'
         if verify_versions:
@@ -236,7 +237,7 @@ def reconcile(scope, account, year, approve=None, *, candidate=None, decision=No
                     raise ValueError('Preview changed')
                 published = metadata(*rows[target])
                 if (inputs[-1][0] != edit['revision'] or published.receipt_number != edit['current']
-                        or row.get('sha') and row['sha'] != edit['sha']):
+                        or row.get('sha') != edit['sha'] and (not preview or row.get('sha'))):
                     raise ValueError('Preview changed')
                 block = row.get('block')
                 if row.get('reason') == 'cross_account_review':
@@ -272,12 +273,14 @@ def reconcile(scope, account, year, approve=None, *, candidate=None, decision=No
                 group, offers = inspect_book(scope, account, year, wb, entries, rows, state, queue,
                                              fingerprint, tuple(pair))
                 if set(offers.values()) != {(key, number) for key in pair}:
-                    for row in group['rows']:
-                        if row.get('reason') == 'cross_account_review':
-                            raise ValueError('Cross-account review')
-                        if row.get('block'):
-                            raise ValueError(row['block'])
-                    raise ValueError('Protected decision')
+                    if any(row.get('reason') == 'cross_account_review' for row in group['rows']):
+                        pair_block = 'Cross-account review'
+                    else:
+                        pair_block = next((row['block'] for row in group['rows'] if row.get('block')),
+                                          'Protected decision')
+                    if candidate == handle:
+                        raise ValueError(pair_block)
+                    continue
             candidates.append(dict(token=handle, rows=[describe(k) for k in pair], hashes=hashes))
             if number:
                 candidates[-1]['number'] = number
@@ -314,6 +317,8 @@ def reconcile(scope, account, year, approve=None, *, candidate=None, decision=No
             elif not removed:
                 if approve:
                     raise ValueError('Preview changed')
+                if pair_block and not candidates:
+                    raise ValueError(pair_block)
                 return dict(removed=0, candidates=candidates) if candidates else {'removed': 0}
         comparisons = []
         changes = []

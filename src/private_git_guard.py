@@ -363,6 +363,8 @@ REVIEWED_SYNTHETIC_SOURCES.setdefault('ui/src/delta_reconcile.py', set()).add('3
 REVIEWED_SYNTHETIC_SOURCES.setdefault('ui-tests/browser.cjs', set()).add('175a9f07440096d7daf27856699f59eaa25f9bd7c3228cd17d269881add21d24')
 REVIEWED_SYNTHETIC_SOURCES.setdefault('ui-tests/test_delta_reissue_product.py', set()).add('43420a3539cf61f9b3905a674a42c3b41ca455facd8a20bb77864cf612cef00f')
 
+REVIEWED_SYNTHETIC_SOURCES.setdefault('ui/src/delta_reconcile.py', set()).add('34c845bba1e6a9b32c39c6c1459111b2ace55d96533334e1fbfe153021e8164a')
+
 
 def _marker(text):
     key = '["\\\']?(?:' + '|'.join(sorted(PRIVATE_KEYS)) + ')["\\\']?'
