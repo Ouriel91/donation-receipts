@@ -86,6 +86,12 @@ def test_product_reissue(env, monkeypatch, repair):
                 patch.setattr('src.delta_reconcile.reconcile', conflict)
                 with pytest.raises(web_ui.Notice, match='מקורות'):
                     web_ui.dispatch('duplicate-preview', request)
+            with monkeypatch.context() as patch:
+                def unexpected(*args, **kwargs):
+                    raise RuntimeError('synthetic failure')
+                patch.setattr('src.delta_reconcile.reconcile', unexpected)
+                with pytest.raises(RuntimeError, match='synthetic failure'):
+                    web_ui.dispatch('duplicate-preview', request)
             preview = web_ui.dispatch('duplicate-preview', request)
             assert preview['removed'] == 1
             assert float(preview['amounts'][0]) == 100

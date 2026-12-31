@@ -337,6 +337,9 @@ REVIEWED_SYNTHETIC_SOURCES.setdefault('ui-tests/browser.cjs', set()).add('bbc0a5
 REVIEWED_SYNTHETIC_SOURCES.setdefault('ui/ui.js', set()).add('840b802547980728b1c373f3dd1a6e5220c335cb24d171f97b0cda124b3c65c6')
 REVIEWED_SYNTHETIC_SOURCES.setdefault('ui/web_ui.py', set()).add('ada7bf1036d85524c53baa05946df6ec8a338ce6f2697de66f58322e43e8f2c1')
 
+REVIEWED_SYNTHETIC_SOURCES.setdefault('ui-tests/browser.cjs', set()).add('86e5f2e25887963bf30d1246d3be40860f838dbc8d178b5da436102f0b6be62d')
+REVIEWED_SYNTHETIC_SOURCES.setdefault('ui-tests/test_delta_reissue_product.py', set()).add('f65c892ff7748d19ccbbcd3c1b852b6c0096d88e6947d98b58db17ee69116255')
+
 def _marker(text):
     key = '["\\\']?(?:' + '|'.join(sorted(PRIVATE_KEYS)) + ')["\\\']?'
     pattern = '(?<![A-Za-z0-9_-])' + key + '\\s*(?::|=|>)' + '|<' + key + '(?=\\s|/|>)' + '|^[ \\t]*\\[\\[?\\s*' + key + '(?=\\s*[\\].])' + '|^[ \\t]*' + key + '\\s*\\.[\\w.-]+\\s*='

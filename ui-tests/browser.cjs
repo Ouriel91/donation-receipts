@@ -62,11 +62,31 @@ let step='launch'
   const originalNumber=rows[0].receipt
   assert.equal(await p.locator('[data-number]').count(),0)
   rows[0].receipt=''
-  let protectedRow=true,approved=false
+  data.publicationTrusted=true
+  let protectedRow=true,approved=false,qualityCalls=0
+  await p.route('**/quality',r=>{
+   qualityCalls++
+   return r.fulfill({json:[]})
+  })
+  await p.evaluate(()=>refresh())
+  await p.evaluate(()=>refresh(true))
+  assert.equal(qualityCalls,1)
+  data.revision='next'
+  await p.evaluate(()=>refresh(true))
+  assert.equal(qualityCalls,2)
+  await p.evaluate(()=>{state.qualityAt-=31000;return refresh(true)})
+  assert.equal(qualityCalls,3)
+  await p.route('**/quality',r=>r.fulfill({status:400,json:{error:'quality unavailable'}}),{times:1})
+  await p.evaluate(()=>refresh())
+  assert.match(await p.innerText('#message'),/quality unavailable/)
+  assert(await p.evaluate(()=>!state.qualityAt))
+  await p.evaluate(()=>refresh(true))
+  assert.equal(qualityCalls,4)
+  data.revision='demo'
   const pdfs=[]
   await p.route('**/quality',r=>r.fulfill({json:[{account:'one',counts:{actionable:1},
    rows:[{publication:'test',actionable:true,issues:['missing_name','missing_source'],
-    duplicate:!!rows[0].receipt&&!approved,edit_token:protectedRow?null:'synthetic',
+    duplicate:!protectedRow&&!approved,edit_token:protectedRow?null:'synthetic',
     explanation:protectedRow?'המספר מוגן בעקבות החלטה קודמת.':''}]}]}))
   await p.evaluate(()=>refresh())
   assert.equal(await p.locator('[data-number]').count(),0)
@@ -100,7 +120,10 @@ let step='launch'
   assert.equal(await p.inputValue('#numberValue'),'0017')
   await p.click('#numberCancel')
   assert.equal(rows[0].receipt,'')
+  await p.route('**/number-preview',r=>r.fulfill({json:{token:'verified',edit_token:'synthetic',suggestion:'0017'}}),{times:1})
+  await p.route('**/duplicate-preview',r=>r.fulfill({status:400,json:{error:'pair unavailable'}}),{times:1})
   await p.click('[data-number]')
+  assert.match(await p.innerText('dialog'),/pair unavailable/)
   await p.fill('#numberValue','0009')
   cancel=false
   await p.click('#numberSave')
@@ -111,6 +134,10 @@ let step='launch'
   assert(!approved)
   assert.equal(rows[0].receipt,'0009')
   await p.selectOption('#issue','duplicate')
+  await p.route('**/duplicate-preview',r=>r.fulfill({json:{removed:1}}),{times:1})
+  await p.click('[data-duplicate-review]')
+  await p.waitForFunction(()=>document.querySelector('#message').textContent.includes('לא בוצע איחוד'))
+  assert(!approved)
   await p.click('[data-duplicate-review]')
   assert(await p.isDisabled('button[value="archive"]'))
   for(const i of [0,1])await p.click('[data-source="'+i+'"]')
