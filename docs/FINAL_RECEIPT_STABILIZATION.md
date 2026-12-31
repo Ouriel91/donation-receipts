@@ -2,7 +2,7 @@
 
 ## Release status
 
-The reviewed deployment baseline is `58276b7cbdec44eb0655a437ec16f27492004679` on `fix/remove-automatic-quality-inspection`. The stabilization branch is `fix/final-receipt-stabilization`. The runtime tree used by the instructions below is pinned to `9204fae09ef41cfedcacd00ac3a8915d09d2459e`. The documentation-only branch HEAD follows the pinned runtime commit. Immediately after fetching the branch, `git rev-parse FETCH_HEAD` identifies the exact documentation revision. Verify `git diff --name-only 9204fae09ef41cfedcacd00ac3a8915d09d2459e FETCH_HEAD -- ui` is empty.
+The reviewed deployment baseline is `58276b7cbdec44eb0655a437ec16f27492004679` on `fix/remove-automatic-quality-inspection`. The stabilization branch is `fix/final-receipt-stabilization`. The exact local runtime commit is `ed8b4450dd48e5eeaac4144f94f8940aea829bdc`, with Git tree `3b5f41622f22ad5a8424d1c834ad5e04a921c033`. The last verified published branch HEAD is `f8f0e00d9b323b2633d877ee6e8688bf48d95b0b`. The finalized handoff commit directly follows the local runtime commit and contains documentation only. In a checkout that contains the finalized local branch, `git rev-parse fix/final-receipt-stabilization` identifies the exact handoff HEAD. The local branch is unpublished and the Windows installation remains at the deployed baseline. Publication is stopped. The commands below use the existing local Git objects when the owner is authorized to perform Windows acceptance.
 
 **Acceptance candidate.** The Windows owner reported `BROWSER_ACCEPTANCE_OK` for previously published HEAD `56cf793b636e8fcc922dfc9602485d152d13cc28`, including three Chromium trials with zero automatic `/quality` requests, refresh 333–339 ms, editor opening 929–944 ms and correction save 4530–4579 ms. The independent Claude Sonnet review returned `CHANGES_REQUESTED`. The remediation below addresses those six findings. The installed Windows baseline remains `58276b7cbdec44eb0655a437ec16f27492004679`. Verify the new pinned runtime using the existing synthetic Windows and Claudex gates before installing or integrating it. No new browser or Claude network attempt was made in the sandbox because the previous environment restrictions remain documented.
 
@@ -13,12 +13,12 @@ Synthetic PDFs also reproduced quantity 1 and 2 selected ahead of a labelled mon
 The editor uses existing indexed publications, source hashes, the account catalog and Delta or MANUAL intake, correction history, operational lock, and matched publication recovery set. Each manual field decision records its before/after value, source SHA, extracted value and timestamp. Verified extraction is identified separately. Date movement updates both annual source and COMBINED workbooks, with dated Section 46 revalidation and portal findings rechecked when relevant receipt evidence changes. For the supported same-account asymmetric pair, the explicit comparison supports fill-and-archive, fill-and-keep-distinct and cancellation. The Review screen links to the same comparison by stable publication IDs. Protected and cross-account matches remain visible with original PDF access and a reason for further review.
 
 
-## Claude review remediation
+## Prior Claude review remediation (9204fae)
 
 - Accept the explicitly enumerated Delta stages `published` and `published_recheck` in the published editor, focused duplicate review and historical correction guard. A synthetic real Delta ingestion with unknown eligibility reproduced the rejection and now exercises editing, number completion, review approval, FULL and Delta persistence. The exact 2025 production validation blocker remains unestablished.
 - A correction that creates a possible duplicate now opens the focused comparison after the approved field save. The comparison displays both source PDFs and the proposed surviving row. The operator can archive the duplicate, confirm distinct donations or close the comparison without changing the saved donations. Compatible amount/date and number corrections must have source-bound field history and freshly verified, consistent PDF identities. Prior distinct, O/C, donor and reporting evidence remains protected. Automatic matching retains the existing override protections. Archive ownership and field history follow the existing matched publication workflow.
 - Current monetary evidence excludes aggregate donation totals, including annual and cumulative qualifiers in logical and visual Hebrew order. Conflicting current monetary evidence requires review. Line-item grand totals and genuine 1 NIS donations remain covered.
-- Cross-account preflight applies the report's valid MANUAL exclusions and confirmed distinct decisions. Unverified indexed matches remain protected. Same-account distinct decisions are checked for the exact publication pair.
+- Cross-account correction preflight honors valid MANUAL exclusions and checks all remaining possible matches. A distinct decision applies to its recorded publication pair. Unverified indexed matches remain protected.
 - Cross-year preflight checks both COMBINED names, existing publication provenance, durable publication intent and required contributors before source writes. Concurrent changes and failures that can be discovered only during actual publication still use the existing fail-closed marker and matched recovery set. The full transaction still performs its own publication validation.
 - `explicit_amount_verified` remains part of catalog evidence. Processing or correction requires a matched runtime, data and settings rollback.
 
@@ -33,44 +33,42 @@ All paths are relative to the installed `app` directory. SHA-256 values are calc
 | `.gitignore` | `b1c850af4af65249f03f788609b8dfae376be9fc400dc47ae8d52bacc76fc85d` | `91821ebab69515a216f95f8b6b776bfc000095e487541daf2f018178082a535c` |
 | `RELEASE_FILES.txt` | `e0a3d7b34a38c48ffbfb4487790d2d2835a27638bf667855286b6363713c52ca` | `d7816da0c4f0e2b58fd77f1035ea165375b3028f07a4c1e1b2ca371a03cee213` |
 | `src/combined_report.py` | `f33e0646fe4e813f3bb24fd5088e5c176077c67997b8d74388dcf2a398857655` | `cfd3b7c37534d933b37d0b67da3939a31b6793b6102554f0a09700af3bfbe034` |
-| `src/delta_reconcile.py` | `34c845bba1e6a9b32c39c6c1459111b2ace55d96533334e1fbfe153021e8164a` | `77c707658d682b099b4eea53a2cb63e0173cb2287b56ec777462ca743e3a98aa` |
-| `src/historical_review.py` | `2cb4c1ee4726ead6cb6dd5fd894baf54de31955c054cf6ceef6e628dcd2e02fe` | `0fcda0d0435be02991bc256fbdb46866e02f0e3a829561923868e2b4b92c2dbb` |
+| `src/delta_reconcile.py` | `34c845bba1e6a9b32c39c6c1459111b2ace55d96533334e1fbfe153021e8164a` | `cbc89fc22a48293ff8f0d2d0769e26b9f6cf630b42c038acf9177951e95fbc66` |
+| `src/historical_review.py` | `2cb4c1ee4726ead6cb6dd5fd894baf54de31955c054cf6ceef6e628dcd2e02fe` | `87bac98622d684a6879e963f6905f5868fdc81118aa9ae439852fcfcb5e95bde` |
 | `src/manual_receipts.py` | `9b8d1641ed54ae95644e52acf64298b92b109d72b3e614cb81dc4033b393fd2b` | `72ca8cdecd8cd5c5b5e82129d95e674a4342de17ade14d920b86bae6664de470` |
-| `src/published_edit.py` | absent | `48ec13e0abbbb4901899e66f06654f1f7de7f5a5425147fc06382ef07203a0ed` |
-| `src/receipt_metadata_extractor.py` | `e70e63434f251b38c6f308b55c7af2b6fe44f712efdb64e31fb442f2c40d7e9e` | `d6c2b427840c0eb3046ff3349198b4160e01b089286eac78f87eabcdd38bd6ac` |
+| `src/published_edit.py` | absent | `b592dfc43a97fcce36c2284b2420b2cd0aab1f62ade143a5136892f01e2efef4` |
+| `src/receipt_metadata_extractor.py` | `e70e63434f251b38c6f308b55c7af2b6fe44f712efdb64e31fb442f2c40d7e9e` | `6b667f06daf7422267c53a42fc887b9664d8cc0afb4065b15668c911f48530c8` |
 | `src/report_layout.py` | `9782941d5f4b063ddb7410a43c37f80e26cc2e4f378bcc9904fc81c040e033d9` | `75cda7414a7cc4edce69c287bf15f99b6c24c0e62636f3f368e2115b1b674c1c` |
 | `src/reporting.py` | `6cd1d20f5b55be9f762482fa068639ed71e68994dc50fd4a4e633fa194269542` | `c300341843c1ca38efc9f1bb335f9dad5daa507206aee9b680839dc38b7c7e09` |
 | `src/sync_state.py` | `16b1f7a8e0a54e6f1aa2ec7b778be47b68549e01e4e77fd8174b4e44c2a049f5` | `623305515976a9eb4a6a57390e858506b2b49c5093928faef170fb3edba06cb1` |
-| `src/sync_workbook.py` | `f5d123ac3442a33f515967289a58144ae0c9c6eb26d0f56b4f3e5fe2c6fe62e7` | `a8231782d39821c368d6f7a3c88d82b51b76c22868b4d550df5788dca13dc657` |
-| `ui.js` | `4309a111a390c31a0775c742e3e586c6c67f8863aa989813dd4caab62c55f753` | `2101e4aa791220f943e202e07fe796dbeee4b5c36c59fffa48e17f31927a3319` |
+| `src/sync_workbook.py` | `f5d123ac3442a33f515967289a58144ae0c9c6eb26d0f56b4f3e5fe2c6fe62e7` | `1e44c5efb85caf8c6784e568de53afcc39455100074ec230ee02defd16a2ee61` |
+| `ui.js` | `4309a111a390c31a0775c742e3e586c6c67f8863aa989813dd4caab62c55f753` | `f30b379628c4b1b3349e15f3e06f550dbaba2577fd2cf3a4b0fc81144f69520e` |
 | `web_ui.py` | `829c82e153e0668fd88c8110a691b7ad3cb1158a2f506b5741a7d6c75f53de76` | `86410cd0a3760bfd9eefa78a2b886a6b6ae66da13bb5cd4178e645b3fa08c37e` |
 
 ## Prepare the in-place update
 
-Run the following in PowerShell from a separate Git checkout of the repository. On the owner's Windows account `$app` resolves to the installed `DonationReceiptsLive\app` under Local AppData. Wait for the existing daily run to finish, work between scheduled executions, close Excel, close the browser tabs and stop the existing local UI server. Record the active data folder, application folder, port, configured accounts and next scheduled run from Installation details. Leave the scheduled task enabled or disabled as it was.
+Run the following in PowerShell from a separate local Git checkout containing the pinned runtime and finalized handoff. The current local-only preparation is complete before any owner-side installation. On the owner's Windows account `$app` resolves to the installed `DonationReceiptsLive\app` under Local AppData. Wait for the existing daily run to finish, work between scheduled executions, close Excel, close the browser tabs and stop the existing local UI server. Record the active data folder, application folder, port, configured accounts and next scheduled run from Installation details. Leave the scheduled task enabled or disabled as it was.
 
 ```powershell
 $ErrorActionPreference = 'Stop'
 $app = Join-Path $env:LOCALAPPDATA 'DonationReceiptsLive\app'
 if (-not (Test-Path -LiteralPath (Join-Path $app 'start.cmd'))) { throw 'Installed app not found' }
 $base = '58276b7cbdec44eb0655a437ec16f27492004679'
-$runtimeCommit = '9204fae09ef41cfedcacd00ac3a8915d09d2459e'
+$runtimeCommit = 'ed8b4450dd48e5eeaac4144f94f8940aea829bdc'
 $runtimeFiles = @(
     @{ Path = 'src\combined_report.py'; Before = 'f33e0646fe4e813f3bb24fd5088e5c176077c67997b8d74388dcf2a398857655'; After = 'cfd3b7c37534d933b37d0b67da3939a31b6793b6102554f0a09700af3bfbe034' }
-    @{ Path = 'src\delta_reconcile.py'; Before = '34c845bba1e6a9b32c39c6c1459111b2ace55d96533334e1fbfe153021e8164a'; After = '77c707658d682b099b4eea53a2cb63e0173cb2287b56ec777462ca743e3a98aa' }
-    @{ Path = 'src\historical_review.py'; Before = '2cb4c1ee4726ead6cb6dd5fd894baf54de31955c054cf6ceef6e628dcd2e02fe'; After = '0fcda0d0435be02991bc256fbdb46866e02f0e3a829561923868e2b4b92c2dbb' }
+    @{ Path = 'src\delta_reconcile.py'; Before = '34c845bba1e6a9b32c39c6c1459111b2ace55d96533334e1fbfe153021e8164a'; After = 'cbc89fc22a48293ff8f0d2d0769e26b9f6cf630b42c038acf9177951e95fbc66' }
+    @{ Path = 'src\historical_review.py'; Before = '2cb4c1ee4726ead6cb6dd5fd894baf54de31955c054cf6ceef6e628dcd2e02fe'; After = '87bac98622d684a6879e963f6905f5868fdc81118aa9ae439852fcfcb5e95bde' }
     @{ Path = 'src\manual_receipts.py'; Before = '9b8d1641ed54ae95644e52acf64298b92b109d72b3e614cb81dc4033b393fd2b'; After = '72ca8cdecd8cd5c5b5e82129d95e674a4342de17ade14d920b86bae6664de470' }
-    @{ Path = 'src\published_edit.py'; Before = $null; After = '48ec13e0abbbb4901899e66f06654f1f7de7f5a5425147fc06382ef07203a0ed' }
-    @{ Path = 'src\receipt_metadata_extractor.py'; Before = 'e70e63434f251b38c6f308b55c7af2b6fe44f712efdb64e31fb442f2c40d7e9e'; After = 'd6c2b427840c0eb3046ff3349198b4160e01b089286eac78f87eabcdd38bd6ac' }
+    @{ Path = 'src\published_edit.py'; Before = $null; After = 'b592dfc43a97fcce36c2284b2420b2cd0aab1f62ade143a5136892f01e2efef4' }
+    @{ Path = 'src\receipt_metadata_extractor.py'; Before = 'e70e63434f251b38c6f308b55c7af2b6fe44f712efdb64e31fb442f2c40d7e9e'; After = '6b667f06daf7422267c53a42fc887b9664d8cc0afb4065b15668c911f48530c8' }
     @{ Path = 'src\report_layout.py'; Before = '9782941d5f4b063ddb7410a43c37f80e26cc2e4f378bcc9904fc81c040e033d9'; After = '75cda7414a7cc4edce69c287bf15f99b6c24c0e62636f3f368e2115b1b674c1c' }
     @{ Path = 'src\reporting.py'; Before = '6cd1d20f5b55be9f762482fa068639ed71e68994dc50fd4a4e633fa194269542'; After = 'c300341843c1ca38efc9f1bb335f9dad5daa507206aee9b680839dc38b7c7e09' }
     @{ Path = 'src\sync_state.py'; Before = '16b1f7a8e0a54e6f1aa2ec7b778be47b68549e01e4e77fd8174b4e44c2a049f5'; After = '623305515976a9eb4a6a57390e858506b2b49c5093928faef170fb3edba06cb1' }
-    @{ Path = 'src\sync_workbook.py'; Before = 'f5d123ac3442a33f515967289a58144ae0c9c6eb26d0f56b4f3e5fe2c6fe62e7'; After = 'a8231782d39821c368d6f7a3c88d82b51b76c22868b4d550df5788dca13dc657' }
-    @{ Path = 'ui.js'; Before = '4309a111a390c31a0775c742e3e586c6c67f8863aa989813dd4caab62c55f753'; After = '2101e4aa791220f943e202e07fe796dbeee4b5c36c59fffa48e17f31927a3319' }
+    @{ Path = 'src\sync_workbook.py'; Before = 'f5d123ac3442a33f515967289a58144ae0c9c6eb26d0f56b4f3e5fe2c6fe62e7'; After = '1e44c5efb85caf8c6784e568de53afcc39455100074ec230ee02defd16a2ee61' }
+    @{ Path = 'ui.js'; Before = '4309a111a390c31a0775c742e3e586c6c67f8863aa989813dd4caab62c55f753'; After = 'f30b379628c4b1b3349e15f3e06f550dbaba2577fd2cf3a4b0fc81144f69520e' }
     @{ Path = 'web_ui.py'; Before = '829c82e153e0668fd88c8110a691b7ad3cb1158a2f506b5741a7d6c75f53de76'; After = '86410cd0a3760bfd9eefa78a2b886a6b6ae66da13bb5cd4178e645b3fa08c37e' }
 )
-git fetch origin fix/final-receipt-stabilization
-if ($LASTEXITCODE -ne 0) { throw 'Fetch failed' }
 git cat-file -e "$runtimeCommit^{commit}"
 if ($LASTEXITCODE -ne 0) { throw 'Pinned commit not found' }
 git merge-base --is-ancestor $base $runtimeCommit
@@ -95,7 +93,7 @@ foreach ($file in $runtimeFiles) {
 }
 ```
 
-The in-place copy updates the executable application sources and UI script. The two release inventory files in the hash table describe the repository's package contents. Verify all baseline hashes before continuing. A mismatch means the installed files differ from the supplied deployed baseline and must be investigated before replacement.
+The in-place copy updates the 12 executable application paths in the copy manifest. The hash table also includes two package inventory files for repository verification. Verify the baseline hashes of all copied paths before continuing. A mismatch means the installed files differ from the supplied deployed baseline and must be investigated before replacement.
 
 ## Backup and apply
 
@@ -166,7 +164,54 @@ After the browser and review gates are cleared and the owner chooses to install,
 
 ## Rollback and recovery
 
-For an application-copy failure before use, close the application and call `Restore-ReceiptApp` in the same PowerShell session. In a new session set `$app`, `$backup`, load `$runtimeFiles` from the saved `runtime-manifest.json`, and define the hash checker and restore function from the scripts above. Verify the baseline hashes before launching the older build.
+For an application-copy failure before use, close the application and call `Restore-ReceiptApp` in the same PowerShell session. For rollback from a **new PowerShell session**, close the application and Excel, wait for scheduled execution to be idle, and initialize the complete rollback context below. Use the exact data and verified backup paths recorded during the upgrade. The settings path is the original per-user installation settings directory.
+
+```powershell
+$ErrorActionPreference = 'Stop'
+$app = Join-Path $env:LOCALAPPDATA 'DonationReceiptsLive\app'
+$settings = Join-Path $env:LOCALAPPDATA 'DonationReceiptsUI'
+$data = (Resolve-Path -LiteralPath (Read-Host 'Previously recorded active data folder')).Path
+$backup = (Resolve-Path -LiteralPath (Read-Host 'Verified upgrade backup folder')).Path
+$runtimeFiles = @(Get-Content -Raw -LiteralPath (Join-Path $backup 'runtime-manifest.json') | ConvertFrom-Json)
+if (-not $runtimeFiles.Count) { throw 'Missing runtime manifest' }
+if ($data -eq $app -or $data.StartsWith($app.TrimEnd('\') + '\', [StringComparison]::OrdinalIgnoreCase) -or $app.StartsWith($data.TrimEnd('\') + '\', [StringComparison]::OrdinalIgnoreCase)) { throw 'Data and app overlap' }
+if ($backup -eq $data -or $backup.StartsWith($data.TrimEnd('\') + '\', [StringComparison]::OrdinalIgnoreCase)) { throw 'Backup overlaps active data' }
+function Assert-ReceiptHash([string]$Path, [string]$Expected) {
+    if (-not $Expected) {
+        if (Test-Path -LiteralPath $Path) { throw "Expected absent file: $Path" }
+    } elseif (-not (Test-Path -LiteralPath $Path -PathType Leaf) -or
+              (Get-FileHash -Algorithm SHA256 -LiteralPath $Path).Hash -ne $Expected) {
+        throw "SHA-256 verification failed: $Path"
+    }
+}
+function Assert-BackupTree([string]$Source, [string]$Destination) {
+    $root = (Get-Item -LiteralPath $Source).FullName.TrimEnd('\')
+    foreach ($item in Get-ChildItem -LiteralPath $Source -Recurse -File -Force -ErrorAction Stop) {
+        if ($item.Attributes -band [IO.FileAttributes]::ReparsePoint) { throw 'Reparse point requires separate backup' }
+        $relative = $item.FullName.Substring($root.Length + 1)
+        Assert-ReceiptHash (Join-Path $Destination $relative) (Get-FileHash -Algorithm SHA256 -LiteralPath $item.FullName).Hash
+    }
+}
+function Restore-ReceiptApp {
+    foreach ($file in $runtimeFiles) {
+        $destination = Join-Path $app $file.Path
+        if ($file.Before) {
+            $source = Join-Path "$backup\app" $file.Path
+            Assert-ReceiptHash $source $file.Before
+            Copy-Item -LiteralPath $source -Destination $destination -Force -ErrorAction Stop
+            Assert-ReceiptHash $destination $file.Before
+        } elseif (Test-Path -LiteralPath $destination) {
+            Remove-Item -LiteralPath $destination -ErrorAction Stop
+        }
+    }
+}
+foreach ($file in $runtimeFiles) {
+    if ($file.Before) { Assert-ReceiptHash (Join-Path "$backup\app" $file.Path) $file.Before }
+}
+if (-not (Test-Path -LiteralPath (Join-Path $backup 'data') -PathType Container)) { throw 'Missing matched data backup' }
+```
+
+For an application-copy failure before any processing or correction, run `Restore-ReceiptApp` and verify every baseline file with `foreach ($file in $runtimeFiles) { Assert-ReceiptHash (Join-Path $app $file.Path) $file.Before }` before launching the older build.
 
 **After any processing or correction, code-only rollback is unsafe.** The newer catalog can contain `explicit_amount_verified` and additional field history that older `ReceiptMetadata` versions may fail to deserialize. Restore the matched runtime, data and settings backup together. Preserve the newer data and settings separately before restoration. Do not remove new evidence to force an older runtime to accept the catalog. With the application, Excel and daily execution idle, and with the data and app directories established as separate, use the recorded `$data` and `$backup` paths.
 
@@ -185,11 +230,12 @@ if (Test-Path -LiteralPath (Join-Path $backup 'settings')) {
     Assert-BackupTree (Join-Path $backup 'settings') $settings
 }
 Restore-ReceiptApp
+foreach ($file in $runtimeFiles) { Assert-ReceiptHash (Join-Path $app $file.Path) $file.Before }
 ```
 
 An interrupted receipt correction creates `runtime\users\local\delta-repair-pending.json` inside the active data folder. It identifies a matched snapshot under `runtime\users\local\report-backups\delta`. Inspect the marker and that snapshot's `snapshot.json`; it lists relative paths and SHA-256 values, with `null` denoting a path that did not exist before the correction. Keep the app and scheduled process idle. Preserve a private backup of the interrupted state, verify every stored file against the manifest, restore the entire matched set to the corresponding paths inside the active data folder, and remove only those transaction-created paths marked `null`. Confirm all restored hashes and the expected absence of the `null` paths before removing the repair marker. Resume the app only after the entire set is restored. The regression test simulates interruption after account publication, verifies the fail-closed marker and restores the complete snapshot to the pre-correction total.
 
-For a matched repair snapshot, the following PowerShell verifies the entire set before restoring any file. It saves the affected current files and marker to a new private sibling recovery folder, then restores the exact matched files. Run only with the affected application and scheduled execution idle, the verified `$data` path and the hash checker from the update script in scope.
+For a matched repair snapshot, the following PowerShell verifies the entire set before restoring any file. It saves the affected current files and marker to a new private sibling recovery folder, then restores the exact matched files. Run only with the affected application and scheduled execution idle, after initializing `$data` and `Assert-ReceiptHash` using the new-session rollback context above.
 
 ```powershell
 $runtime = Join-Path $data 'runtime\users\local'
@@ -284,7 +330,7 @@ The ordinary published view uses one metadata read per active row. The duplicate
 MAIN integration remains gated on independent Claude review, hosted privacy CI, fresh Chromium timings with zero automatic `/quality` calls, and the owner's Windows acceptance checklist for the remediated runtime. The candidate branch is isolated from MAIN and publication does not change the Windows installation.
 
 
-## Remediation verification and pinned Windows review
+## Prior remediation verification (9204fae)
 
 | Verification | Result |
 |---|---|
@@ -301,14 +347,40 @@ MAIN integration remains gated on independent Claude review, hosted privacy CI, 
 
 The supplemental non-passes concern three root delivery imports missing from the packaged UI runtime, two pre-existing COMBINED response dictionary mismatches, and two tests requiring a legacy potential-receipts provider function absent from the UI runtime. The exact pre-remediation rerun used the same `pythonpath=ui .` setting. The 45 focused cases include actual synthetic Delta ingestion, manually corrected duplicate review and distinct persistence, cancellation/stale previews, matched interrupted publication recovery, export/simulator totals, aggregate totals in both PDF readers, cross-account exclusion/distinct guards, cross-year missing contributors and malformed COMBINED provenance, and the 2027/late-2026 intake regression. The last evidence-protection adjustment was rerun against all nine relevant pair cases. No private data or Gmail was used.
 
-The Python and Chromium regression commands use the existing test environment and synthetic fixtures. Run from a separate checkout of the exact runtime commit, never the installed app directory. The pinned Git archive and hash checks above support a direct in-place upgrade of the installed baseline. The staged runtime and baseline blobs, disposable in-place copy and application-copy rollback were checked against the documented hashes; the PowerShell blocks were syntax-checked. The owner executes the update only after fresh acceptance. Actual Windows in-place copying of this final revision has not been performed.
+## Bounded Windows follow-up remediation
+
+- B1. Focused duplicate comparison validates the full source-bound field ledger, including previous number fills. It rejects conflicting correction chains, unrelated decisions, source/queue discrepancies and protected donor, reporting and O/C evidence. Corrected rows can be selected as the survivor even if their original publication order differs.
+- H1. The comparison includes both verified PDF links, published and extracted values, manual corrections, remaining discrepancies and the proposed survivor. The recurring wrong extraction can be explained by its source-bound manual correction. The operator compares both PDFs and explicitly confirms receipt and donor identity before choosing archive or distinct. The decision history records `manual_confirmation`; the field history retains `manual_entry` or `verified_extraction`. Cancellation makes no changes. Automatic matching continues to require independent verification and excludes manual field corrections from generic reissue matching.
+- B2. Historical amount exclusion requires cumulative or previous-period context. Plural donation totals, annual membership descriptions and ordinary current totals remain eligible as monetary evidence. An unqualified competing total with a different amount is ambiguous.
+- Third-donation protection. A correction introducing a different potential duplicate remains reviewable even when another pair was explicitly confirmed distinct. Cross-account correction rejects the new match. The existing COMBINED component implementation still uses a per-publication distinct flag in its cross-account grouping; this pre-existing limitation can cause a cross-account duplicate to remain unresolved in COMBINED outside the correction workflow. No combined-report redesign was included.
+
+The Windows operator must verify the follow-up runtime before installation. In the explicit comparison of a manually corrected 500 NIS receipt (whose extractor still reports 1), review both source PDFs, confirm the donation/receipt and donor identity, inspect the corrected survivor and choose archive or distinct. Repeat FULL and Delta on the synthetic fixture. For a genuine conflicting donor, review both sources and leave unresolved. The fixture also tests correction of organization name and registration number, donor name, legacy number fills and three-donation review.
+
+## Local verification of bounded runtime
+
+| Check | Result |
+|---|---|
+| Final focused stabilization suite | 72 passed |
+| Corrected duplicate, legacy fill, organization and donor, and third-donation targeted rerun | 20 passed |
+| Monetary evidence, both readers and publication targeted rerun | 35 passed |
+| Asymmetric, legacy fill and third-donation targeted rerun | 5 passed |
+| Updated historical review product regression | 1 passed |
+| Broader UI suite (before final historical review adjustment) | 177 passed, 6 failed, 1 deselected |
+| Supplemental application runtime suite | 775 passed, 15 failed, 1 setup error |
+| Exact original HEAD rerun of supplemental non-passes | Same 15 failures and setup error |
+| Git Guard and privacy regressions | 81 passed |
+
+The targeted reruns overlap the 72 focused cases. The historical review product regression that failed in the broader UI run passed after the adjustment. The five other UI failures concern the documented Windows facilities or sandbox socket restrictions. The supplemental runtime non-passes reproduced on the exact original HEAD and concern older layout and identifier expectations, missing delivery imports, filename-fallback expectations, COMBINED response behavior and absent provider fixture helpers. The final runtime has not undergone a fresh Windows or Claude review. Neither Chromium nor Claude was retried in the restricted environment. The existing cross-account COMBINED limitation is documented above.
+
+The local publication audit is recorded in [FINAL_RECEIPT_PUBLICATION_AUDIT.md](FINAL_RECEIPT_PUBLICATION_AUDIT.md).
+
+The Python and Chromium regression commands use the existing test environment and synthetic fixtures. Run from a separate checkout of the exact runtime commit, never the installed app directory. The pinned Git archive and hash checks above support a direct in-place upgrade of the installed baseline. All 14 baseline and candidate inventory entries (including the new file’s baseline absence), the 12-file executable copy manifest and exact Git archive hashes were verified locally. All eight PowerShell blocks parsed successfully. A disposable synthetic application, data and settings tree was upgraded and restored in a separate PowerShell session using the exact documented blocks and a local copy substitute for Windows `robocopy`. All candidate and restored baseline application hashes matched, the previously saved data and settings were restored, and the newer data and settings were preserved. Native Windows execution of `robocopy`, Windows acceptance, Chromium profiling, independent Claude review and hosted CI remain pending.
 
 ```powershell
 $ErrorActionPreference = 'Stop'
-$runtimeCommit = '9204fae09ef41cfedcacd00ac3a8915d09d2459e'
-git fetch origin fix/final-receipt-stabilization
-if ($LASTEXITCODE -ne 0) { throw 'Fetch failed' }
-$deliveryHead = (git rev-parse FETCH_HEAD).Trim()
+$runtimeCommit = 'ed8b4450dd48e5eeaac4144f94f8940aea829bdc'
+$deliveryHead = (git rev-parse fix/final-receipt-stabilization).Trim()
+if ($LASTEXITCODE -ne 0 -or (git rev-parse "$deliveryHead^") -ne $runtimeCommit) { throw 'Missing local handoff commit' }
 git diff --exit-code $runtimeCommit $deliveryHead -- ui ui-tests src/private_git_guard.py tests/test_reconciliation_privacy.py
 if ($LASTEXITCODE -ne 0) { throw 'Unexpected runtime or test files in delivery HEAD' }
 git switch --detach $runtimeCommit
@@ -319,8 +391,16 @@ $env:PYTEST_DISABLE_PLUGIN_AUTOLOAD = '1'
 $env:RECEIPT_BROWSER = '1'
 $testRoot = Join-Path $env:TEMP ('receipt-remediation-tests-' + [guid]::NewGuid().ToString('N'))
 New-Item -ItemType Directory -Path $testRoot -ErrorAction Stop | Out-Null
-& $python -m pytest -q -p no:cacheprovider --basetemp (Join-Path $testRoot 'focused') ui-tests/test_final_receipt_stabilization.py
+& $python -m pytest -q -p no:cacheprovider -o 'pythonpath=ui .' --basetemp (Join-Path $testRoot 'focused') ui-tests/test_final_receipt_stabilization.py
 if ($LASTEXITCODE -ne 0) { throw 'Focused regression failed' }
+& $python -m pytest -q -p no:cacheprovider -o 'pythonpath=ui .' --basetemp (Join-Path $testRoot 'reissue') ui-tests/test_delta_reissue.py ui-tests/test_delta_reissue_product.py ui-tests/test_abbreviated_receipt.py -k 'not browser'
+if ($LASTEXITCODE -ne 0) { throw 'Reissue regression failed' }
+& $python -m pytest -q -p no:cacheprovider -o 'pythonpath=ui .' --basetemp (Join-Path $testRoot 'layouts') tests/test_rivhit_compact_total.py tests/test_table_amount_release.py tests/test_legacy_receipt_layout.py
+if ($LASTEXITCODE -ne 0) { throw 'Amount layout regression failed' }
+& $python -m pytest -q -p no:cacheprovider --basetemp (Join-Path $testRoot 'guard') tests/test_private_git_guard.py tests/test_reconciliation_privacy.py
+if ($LASTEXITCODE -ne 0) { throw 'Privacy regression failed' }
+& $python -m src.private_git_guard --repo . --history
+if ($LASTEXITCODE -ne 0) { throw 'Git Guard history failed' }
 & $python -m pytest -q -p no:cacheprovider --basetemp (Join-Path $testRoot 'browser') 'ui-tests/test_delta_reissue_product.py::test_installed_patterns[browser]'
 if ($LASTEXITCODE -ne 0) { throw 'Real Chromium acceptance failed' }
 node ui-tests/browser.cjs
@@ -329,17 +409,17 @@ if ($LASTEXITCODE -ne 0) { throw 'Responsive UI test failed' }
 
 Run the three-trial comparison in the Chromium section using the same pinned runtime and the exact deployed baseline checkout. Each trial must record zero automatic `/quality` calls. The correction browser test also checks that ordinary view and status requests do not read PDFs. Record the refresh, editor, correction save and Review timings.
 
-Follow `docs/CLAUDE_WORKFLOW.md` with Claude Sonnet in the existing Claudex review environment. Use a clean source-only checkout and the exact reviewed parent and runtime commit. The review prompt below uses the existing restricted review command and makes no changes to the runner or its authentication.
+After separate authorization for independent review, follow `docs/CLAUDE_WORKFLOW.md` with Claude Sonnet in the existing Claudex review environment. Use a clean source-only checkout and the exact reviewed parent and runtime commit. The review prompt below uses the existing restricted review command and makes no changes to the runner or its authentication.
 
 ```powershell
 git switch --detach $deliveryHead
 if ($LASTEXITCODE -ne 0 -or (git rev-parse HEAD) -ne $deliveryHead) { throw 'Unexpected documentation commit' }
 $reviewPrompt = @'
 Independent Claude Sonnet review of fix/final-receipt-stabilization.
-Reviewed parent: 56cf793b636e8fcc922dfc9602485d152d13cc28
-Remediated runtime: 9204fae09ef41cfedcacd00ac3a8915d09d2459e
+Reviewed parent: f8f0e00d9b323b2633d877ee6e8688bf48d95b0b
+Remediated runtime: ed8b4450dd48e5eeaac4144f94f8940aea829bdc
 Deployed baseline: 58276b7cbdec44eb0655a437ec16f27492004679
-Read docs/RULES.md, docs/CLAUDE_WORKFLOW.md, the exact commit diff and surrounding code. Address the six Claude findings and mandatory regressions in the final stabilization handoff. Inspect evidence-bound published_recheck workflow, explicit manual correction comparison/archive/distinct, original PDFs and field history, cumulative amounts, exclusions, pair-specific distinct decisions, cross-year preflight, recovery, and rollback schema compatibility. Examine Git Guard exact pins separately. Report concrete remaining defects and test limits with file and line. Review only. No real data, Gmail, external state changes or implementation.
+Read docs/RULES.md, docs/CLAUDE_WORKFLOW.md, the exact commit diff and surrounding code. Review the confirmed B1, H1, B2 and pair-specific distinct/rollback findings from the Windows follow-up, and the associated focused regressions. Inspect evidence-bound published_recheck workflow, explicit manual correction comparison/archive/distinct, original PDFs and field history, cumulative amounts, exclusions, pair-specific distinct decisions, cross-year preflight, recovery, and rollback schema compatibility. Examine Git Guard exact pins separately. Report concrete remaining defects and test limits with file and line. Review only. No real data, Gmail, external state changes or implementation.
 '@
 $reviewPrompt | claude -p --model sonnet --restricted --safe-mode --tools Read,Glob,Grep --permission-mode dontAsk --disallowedTools 'mcp__*' --strict-mcp-config --no-session-persistence
 ```
