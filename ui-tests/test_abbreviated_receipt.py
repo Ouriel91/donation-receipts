@@ -46,3 +46,12 @@ def test_conflict():
     meta = reader.extract_metadata(normalize_hebrew_text(text), Path('sample.pdf'), text)
     assert not meta.receipt_number
     assert reader.IDENTIFIER_REVIEW_NOTES['receipt_number'] in meta.notes
+
+
+def test_context_and_exclusions():
+    title = "תרומה - מס' קבלה : 0017"
+    check("\u200f" + title + "\nהקצאה 6789\nאסמכתא 3344\nאישור דיווח: 9988", "0017")
+    excluded = {'12345678'}
+    other = title.replace('0017', '12345678')
+    assert not reader._find_receipt_number_in_text(other, excluded)
+    assert not reader.receipt_numbers_in_text(other, excluded)

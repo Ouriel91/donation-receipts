@@ -104,7 +104,8 @@ def _review_pairs(wb, rows, entries, state, queue, base, year, fingerprint):
             expected = (core[0], number or None, *core[2:]) if meta is fresh else core
             if (_identity(meta) != expected or meta.tax_report_number or meta.donor_id != published.donor_id):
                 return
-        if number and (ws.cell(n, cols['receipt_number']).value not in (None, '')
+        if number and (not isinstance(entry.get('managed'), dict)
+                       or ws.cell(n, cols['receipt_number']).value not in (None, '')
                        or any(source.get('metadata', {}).get('receipt_number')
                               for source in (item, queued or {}))):
             return

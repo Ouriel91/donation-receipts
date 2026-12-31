@@ -300,6 +300,12 @@ def test_installed_patterns(env, monkeypatch, case):
     if case == 'fill':
         monkeypatch.setattr(test_sync, 'synthetic_text', lambda raw: plain(raw).replace(
             'קבלה מס \n', "תרומה - מס' קבלה : 0017\n"))
+        delta()
+        publish(**args, year=year, full_report=True)
+        run_combined(user, year)
+        with closing(load(path)) as wb:
+            _, rows = managed_rows(wb)
+            assert sum(not metadata(*r).receipt_number for r in rows.values()) == 2
     request = dict(account='primary', year=year)
     counts = audit(user, web_ui.snapshot)['years'][year]
     preview = web_ui.dispatch('duplicate-preview', request)
