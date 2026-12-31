@@ -353,7 +353,8 @@ async function correction(browser){
   const p=await browser.newPage()
   p.setDefaultTimeout(60000)
   p.on('dialog',d=>d.accept())
-  p.on('pageerror',err=>{throw err})
+  const errors=[]
+  p.on('pageerror',err=>errors.push(err.message))
   await p.clock.setFixedTime(new Date('2025-04-01T12:00:00Z'))
   await p.route('**/*',async route=>{
    const action=new URL(route.request().url()).pathname.slice(1)
@@ -365,7 +366,7 @@ async function correction(browser){
    const reply=await replies.next()
    await route.fulfill({json:JSON.parse(reply.value)})
   })
-  await p.goto('http://localhost:9797/#'+'0'.repeat(64))
+  await p.goto('http://receipt.test/#'+'0'.repeat(64))
   await p.click('[data-number] >> nth=0')
   await p.click('#numberPair')
   async function readBoth(){
@@ -396,5 +397,6 @@ async function correction(browser){
    assert.deepEqual(await p.evaluate(()=>state.rows.map(r=>r.receipt).sort()),
     ['0017','10004','10005','10006','A-102','A-103'])
   }
+  assert.deepEqual(errors,[])
  }finally{process.stdin.destroy()}
 }

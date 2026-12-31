@@ -1439,6 +1439,8 @@ def correction_notice(exc):
     from src.historical_review import correction_error
     if (scope.runtime / 'delta-repair-pending.json').exists():
         exc = ValueError('Repair pending')
+    elif not isinstance(exc, (ValueError, OSError)):
+        raise exc
     return Notice(correction_error(exc))
 
 

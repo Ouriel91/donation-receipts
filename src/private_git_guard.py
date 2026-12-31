@@ -333,6 +333,10 @@ REVIEWED_SYNTHETIC_SOURCES.setdefault('ui/src/sync_workbook.py', set()).add('f5d
 REVIEWED_SYNTHETIC_SOURCES.setdefault('ui/ui.js', set()).add('30f41294c9544c67e0ea758c35a593db6a76c1129ed09ea2baea241526e5db44')
 REVIEWED_SYNTHETIC_SOURCES.setdefault('ui/web_ui.py', set()).add('277eaf5b2c4e4275cfd1448d070735d63f707c43de9586bcb11efe6706500849')
 
+REVIEWED_SYNTHETIC_SOURCES.setdefault('ui-tests/browser.cjs', set()).add('bbc0a5c044670fe51fd2e702a41eb01f57ec34c8428cfc52026902c71cf78547')
+REVIEWED_SYNTHETIC_SOURCES.setdefault('ui/ui.js', set()).add('840b802547980728b1c373f3dd1a6e5220c335cb24d171f97b0cda124b3c65c6')
+REVIEWED_SYNTHETIC_SOURCES.setdefault('ui/web_ui.py', set()).add('ada7bf1036d85524c53baa05946df6ec8a338ce6f2697de66f58322e43e8f2c1')
+
 def _marker(text):
     key = '["\\\']?(?:' + '|'.join(sorted(PRIVATE_KEYS)) + ')["\\\']?'
     pattern = '(?<![A-Za-z0-9_-])' + key + '\\s*(?::|=|>)' + '|<' + key + '(?=\\s|/|>)' + '|^[ \\t]*\\[\\[?\\s*' + key + '(?=\\s*[\\].])' + '|^[ \\t]*' + key + '\\s*\\.[\\w.-]+\\s*='

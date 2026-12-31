@@ -149,8 +149,10 @@ async function numberDialog(row){
  const p=await api('number-preview',request)
  const [account,focus]=row.sources[0]
  if(p.token&&row.issues?.[0]?.duplicate&&account!=='manual'){
-  const plan=await api('duplicate-preview',{account,focus,year:request.year})
-  const pair=plan.candidates?.find(c=>c.number===p.suggestion)
+  let plan
+  try{plan=await api('duplicate-preview',{account,focus,year:request.year})}
+  catch(err){p.pairWarning=err.message}
+  const pair=plan?.candidates?.find(c=>c.number===p.suggestion)
   if(pair){
    const findings=state.rows.filter(r=>r.sources.length===1&&r.sources[0][0]===account).flatMap(r=>r.issues||[])
    const tokens=pair.hashes.map(sha=>findings
@@ -162,6 +164,7 @@ async function numberDialog(row){
  dialog.innerHTML='<div class="stack"><h2>תיקון מספר קבלה</h2>מספר נוכחי • '+identifierText(row.receipt||'חסר')+
   btn('numberPdf','פתיחת ה־PDF המקורי')+'<p>חילוץ מהמקור • '+identifierText(p.suggestion||'אין הצעה חד־משמעית')+
   (p.token?' • אומת מול פרטי התרומה':' • נדרש אימות ידני')+'</p>'+
+  (p.pairWarning?'<p>לא ניתן לבדוק את הזוג. '+esc(p.pairWarning)+'</p>':'')+
   (p.detail?esc(qualityLabels[p.detail]||p.detail):'')+
   field('מספר לפי המקור','<input dir="ltr" maxlength="64" id="numberValue">')+
   '<p>שינוי ידני יירשם כהחלטת משתמש. איחוד כפילויות דורש אישור נפרד.</p>'+
@@ -782,8 +785,9 @@ async function previewDuplicates(account,focus,afterSave=false){
    if(!request.decision)return message('לא בוצע תיקון. עדיין ייתכנו כפילויות לבדיקה.')
   }
   if(focus&&plan.removed&&!request.decision){
-   const pair=plan.comparisons[0]
-   if(!pair||await comparePair(account,{...pair,verified:true})!=='archive')return
+   const pair=plan.comparisons?.[0]
+   if(!pair)return message('אין תצוגה מאומתת של שני המקורות. לא בוצע איחוד.',true)
+   if(await comparePair(account,{...pair,verified:true})!=='archive')return
   }
   const moves=plan.archive_to_survivor.map(([from,to],i)=>from.join(' ')+' ← '+to.join(' ')+' • '+plan.amounts[i]+' ₪').join('\n')
   const details=request.decision==='fill'?'למלא את המספר בשתי השורות ולעדכן את הדוח המאוחד ללא איחוד? האיחוד ידרוש אישור נפרד.':
@@ -994,7 +998,7 @@ function lock(v){
 }
 
 let displayedYear
-async function refresh(){
+async function refresh(onFocus=false){
  updateYears()
  lock(true)
  try{
@@ -1003,10 +1007,22 @@ async function refresh(){
     ?['query','approval','digitalFilter','sort','issue'].map(id=>[id,$(id)?.value]):[]
   if(fresh.registryFailure){state=fresh;render();return}
   if(!state||state.registryFailure)page=fresh.setup?'guide':(!fresh.accounts.length&&!fresh.files.length?'accounts':'home')
+  // Reuse display findings only on short focus changes. Saves always revalidate on the server.
+  if(onFocus===true&&filters.length&&fresh.revision&&fresh.revision===state.revision&&
+     !fresh.publicationPending&&fresh.publicationTrusted&&Date.now()-state.qualityAt<30000){
+   const previous=new Map(state.rows.map(r=>[r.id,r.issues]))
+   for(const row of fresh.rows)row.issues=previous.get(row.id)
+   fresh.qualityAt=state.qualityAt
+  }
   state=fresh;displayedYear=$('year').value;render()
   if($('receipts')){
    for(const [id,value] of filters)if($(id)&&value!==undefined)$(id).value=value
-   if(state.rows.length&&!running)await loadQuality()
+   if(state.rows.length&&!running&&!state.qualityAt){
+    try{
+     await loadQuality()
+     if(!state.qualityWarning)state.qualityAt=Date.now()
+    }catch(err){state.qualityWarning='בדיקת האיכות לא הושלמה. '+err.message}
+   }
    draw()
   }
   if(state.qualityWarning||state.warning)message(state.qualityWarning||state.warning,true)
@@ -1090,6 +1106,6 @@ click('export',()=>go('submit'));$('year').onchange=guard(async()=>{
 })
 click('results',()=>go('home'))
 click('refresh',refresh)
-window.addEventListener('focus',guard(async()=>{if(!busy&&!running&&page==='home'&&!$('query')?.value&&!document.querySelector('dialog[open],.finding details[open]'))await refresh()}))
+window.addEventListener('focus',guard(async()=>{if(!busy&&!running&&page==='home'&&!$('query')?.value&&!document.querySelector('dialog[open],.finding details[open]'))await refresh(true)}))
 if(key)poll()
 else message('לפתיחה פרטית של הקבלות הפעילו את start.cmd מתיקיית היישום')
