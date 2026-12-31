@@ -46,7 +46,10 @@ def _review_pairs(wb, rows, entries, state, queue, base, year, fingerprint, focu
     from src.receipt_summary import _extract_row
     from src.receipt_metadata_extractor import IDENTIFIER_REVIEW_NOTES
     from src.report_layout import _report_field_columns
-    from src.sync_state import document_paths, effective_metadata, receipt_corrections
+    from src.sync_state import document_paths, effective_metadata
+    from src.published_edit import FIELDS, values
+    from dataclasses import replace
+    import re
     from src.sync_workbook import COLUMN_HEADERS_HE, receipt_source_evidence
 
     coords = {(ws.title, n): key for key, (ws, n) in rows.items()}
@@ -59,7 +62,7 @@ def _review_pairs(wb, rows, entries, state, queue, base, year, fingerprint, focu
     for i, group in enumerate(consolidate_receipts(records)):
         if group.suspected_group:
             groups[('suspected', group.suspected_group)].extend(keys[int(path.name)] for path in group.sources)
-        elif focus is not None and len(group.sources) == 2:
+        elif focus is not None and len(group.sources) >= 2:
             groups[('matched', i)].extend(keys[int(path.name)] for path in group.sources)
     ownership = Counter(doc for entry in entries.values() for doc in entry['documents'])
 
@@ -68,7 +71,63 @@ def _review_pairs(wb, rows, entries, state, queue, base, year, fingerprint, focu
             blocks.append(reason)
         return None
 
-    def evidence(key):
+    def same(field, left, right):
+        return (receipt_amount(left) == receipt_amount(right) if field == 'amount'
+                else left == right)
+
+    def correction_history(source, key, sha, pair, published):
+        """Validate the source-bound field ledger and its earlier number fills."""
+        history = source.get('review_history', [])
+        if not source.get('metadata') or not isinstance(history, list):
+            return None
+        corrections = {}
+        for event in history:
+            if not isinstance(event, dict):
+                return None
+            if event.get('action') == 'fill':
+                # Older number-fill transactions recorded the operation on both
+                # sources, including a source whose number did not change.
+                publications = event.get('publications', [])
+                if (not isinstance(event.get('pair'), str) or not re.fullmatch('[0-9a-f]{64}', event['pair'])
+                        or not event.get('reviewed_at') or not isinstance(publications, list)
+                        or not all(isinstance(publication, str) for publication in publications)
+                        or len(set(publications)) != len(publications) or key not in publications):
+                    return None
+                bound = any(h.get('action') == 'field_correction' and h.get('field') == 'receipt_number'
+                            and h.get('publication') == key and h.get('source_sha256') == sha
+                            and h.get('reviewed_at') == event['reviewed_at'] for h in history)
+                if not bound:
+                    if set(publications) != set(pair):
+                        return None
+                    other = next(k for k in pair if k != key)
+                    other_docs = entries[other]['documents']
+                    if len(other_docs) != 1:
+                        return None
+                    ledger = state['documents'].get(other_docs[0], {}).get('review_history', [])
+                    if event not in ledger or not any(
+                            h.get('action') == 'field_correction' and h.get('field') == 'receipt_number'
+                            and h.get('publication') == other and h.get('source_sha256') == other_docs[0]
+                            and h.get('reviewed_at') == event['reviewed_at']
+                            and h.get('after') == published.receipt_number for h in ledger):
+                        return None
+                continue
+            field = event.get('field')
+            if (event.get('action') != 'field_correction' or event.get('source_sha256') != sha
+                    or event.get('publication') != key or field not in FIELDS
+                    or event.get('origin') not in ('manual_entry', 'verified_extraction')
+                    or not event.get('reviewed_at') or not isinstance(event.get('before'), str)
+                    or not isinstance(event.get('after'), str)
+                    or 'extracted' in event and not isinstance(event['extracted'], str)
+                    or field in corrections and not same(field, corrections[field][-1]['after'], event['before'])):
+                return None
+            corrections.setdefault(field, []).append(event)
+        if any(not same(field, events[-1]['after'], getattr(published, field))
+               or not same(field, events[-1]['after'], getattr(effective_metadata(source), field))
+               for field, events in corrections.items()):
+            return None
+        return corrections
+
+    def evidence(key, pair):
         entry = entries[key]
         ws, n = rows[key]
         published = metadata(ws, n)
@@ -96,6 +155,7 @@ def _review_pairs(wb, rows, entries, state, queue, base, year, fingerprint, focu
                 or queued and (queued.get('publication_pending') or queued.get('logical_id') not in (None, key))
                 or queued and queued.get('stage') not in ({'extracted'} if base.name == 'manual' else {'published', 'published_recheck'})):
             return reject('ownership_mismatch')
+        corrections = {}
         corrected = False
         for source in (item, queued or {}):
             if source.get('review_decision') or source.get('verified_identifier_updates') or source.get('identifier_approval_history'):
@@ -105,18 +165,16 @@ def _review_pairs(wb, rows, entries, state, queue, base, year, fingerprint, focu
             history = source.get('review_history', [])
             if not history and not overrides:
                 continue
-            # Only a focused human comparison may resolve prior field corrections.
-            # Each correction must be bound to this exact source and publication.
-            corrections = receipt_corrections(source)
-            if (focus is None or not overrides <= corrections.keys() or not corrections
-                    or any(event.get('action') != 'field_correction' or event.get('source_sha256') != sha
-                           or event.get('publication') != key or event.get('field') not in ('amount', 'receipt_date', 'receipt_number')
-                           or event.get('origin') not in ('manual_entry', 'verified_extraction') for event in history)):
-                return reject('prior_review')
-            if any((receipt_amount(event['after']) != receipt_amount(published.amount) if field == 'amount'
-                    else event.get('after') != getattr(published, field)) for field, event in corrections.items()):
+            ledger = correction_history(source, key, sha, pair, published)
+            if focus is None or ledger is None or not overrides <= ledger.keys():
                 return reject('prior_review')
             corrected = True
+            if source is item:
+                corrections = ledger
+            elif ledger != corrections:
+                return reject('queue_mismatch')
+        if queued and (not queued.get('metadata') or queued.get('review_history', []) != item.get('review_history', [])):
+            return reject('queue_mismatch')
         paths = document_paths(base.parent, base.name, state, [sha])
         if len(paths) != 1 or paths[0].suffix.lower() != '.pdf':
             return reject('source_path_or_hash')
@@ -128,15 +186,38 @@ def _review_pairs(wb, rows, entries, state, queue, base, year, fingerprint, focu
         else:
             fresh = _extract_row(paths[0], base.name, None, year, source_name='sample.pdf')
         proof = receipt_source_evidence(paths[0], fresh)
-        number = fresh.receipt_number
-        if (proof['sha256'] != sha or (core[1] and core[1] != number and not (key == focus and proposed == number))
-                or key == focus and proposed is not None and proposed != number or proof['multiple_amounts']
-                or proof['receipt_numbers'] != ([number] if number else [])
+        if (proof['sha256'] != sha or proof['multiple_amounts']
                 or any(note in fresh.notes for note in IDENTIFIER_REVIEW_NOTES.values())
-                or 'תאריך מתוך שם הקובץ' in fresh.notes):
+                or 'לא ניתן לקרוא את הקובץ' in fresh.notes):
             return reject('source_identity_mismatch' if not proof['multiple_amounts'] else 'multiple_amounts')
-        for meta in (fresh, effective_metadata(item)):
-            expected = (core[0], number or None, *core[2:]) if meta is fresh else core
+        # Keep fresh extraction intact for display. Only an approved manual
+        # correction of this exact source can explain a recurring discrepancy.
+        adjusted = replace(fresh)
+        differences = {}
+        for field, events in corrections.items():
+            actual, current = getattr(fresh, field), getattr(published, field)
+            if same(field, actual, current):
+                continue
+            last = events[-1]
+            # Nonempty conflicting donor identifiers and reporting numbers
+            # require their own protected review, even after a field edit.
+            if (last['origin'] != 'manual_entry' or field == 'tax_report_number'
+                    or field == 'donor_id' and actual
+                    or not any(same(field, actual, event['before'])
+                               or field == 'organization_name' and actual == event.get('extracted')
+                               for event in events)):
+                return reject('source_identity_mismatch')
+            setattr(adjusted, field, current)
+            differences[field] = dict(extracted=actual, confirmed=current)
+        number = adjusted.receipt_number
+        # A conflicting independently labelled receipt number remains protected.
+        if (proof['receipt_numbers'] != ([number] if number else [])
+                or core[1] and core[1] != number and not (key == focus and proposed == number)
+                or key == focus and proposed is not None and proposed != number
+                or 'תאריך מתוך שם הקובץ' in fresh.notes and 'receipt_date' not in differences):
+            return reject('source_identity_mismatch')
+        for meta in (adjusted, effective_metadata(item)):
+            expected = (core[0], number or None, *core[2:]) if meta is adjusted else core
             if (_identity(meta) != expected or meta.tax_report_number or meta.donor_id != published.donor_id):
                 return reject('source_identity_mismatch')
         if (not isinstance(entry.get('managed'), dict)
@@ -146,13 +227,14 @@ def _review_pairs(wb, rows, entries, state, queue, base, year, fingerprint, focu
                 or effective_metadata(queued).donor_id != published.donor_id
                 or effective_metadata(queued).tax_report_number != published.tax_report_number):
             return reject('queue_mismatch')
-        if corrected:
-            if queued and receipt_corrections(queued) != receipt_corrections(item):
-                return reject('queue_mismatch')
-            if not (fresh.payment_total_verified or fresh.explicit_amount_verified):
-                return reject('source_identity_mismatch')
+        manual_amount = bool(corrections.get('amount') and corrections['amount'][-1]['origin'] == 'manual_entry')
+        details = dict(published=values(published), extracted=values(fresh), differences=differences,
+                       amount_verified=bool(fresh.payment_total_verified or fresh.explicit_amount_verified),
+                       amount_confirmed=manual_amount,
+                       receipt_numbers=proof['receipt_numbers'], monetary_evidence=proof['amounts'],
+                       corrections=[event for events in corrections.values() for event in events])
         from src.sync_workbook import _oc_source_names
-        return sha, fresh, _oc_source_names(paths[0], base.name, item), corrected
+        return sha, adjusted, _oc_source_names(paths[0], base.name, item), corrected, details
 
     order = {ws.title: i for i, ws in enumerate(wb)}
     reserved = {proof[role] for proof in state.get('reviewed_oc_pairs', {}).values()
@@ -164,19 +246,35 @@ def _review_pairs(wb, rows, entries, state, queue, base, year, fingerprint, focu
             reject('Group review required')
             continue
         pair.sort(key=lambda key: (order[rows[key][0].title], rows[key][1]))
-        sources = [evidence(key) for key in pair]
+        sources = [evidence(key, pair) for key in pair]
         if not all(sources):
             continue
-        corrected = any(changed for _, _, _, changed in sources)
+        corrected = any(changed for _, _, _, changed, _ in sources)
+        published_metas = [metadata(*rows[key]) for key in pair]
+        source_metas = [meta for _, meta, _, _, _ in sources]
         if corrected:
-            # Both documents must independently prove the same effective
-            # donation. Registry-enriched names may differ from PDF spelling,
-            # but donor information and tax reporting evidence stay protected.
-            if (len({_identity(meta) for _, meta, _, _ in sources}) != 1
-                    or any(not (meta.payment_total_verified or meta.explicit_amount_verified) for _, meta, _, _ in sources)):
+            # Verify consistency of the effective identities. A discrepancy
+            # covered by the source-bound manual ledger is operator evidence.
+            if (len({_identity(meta) for _, meta, _, _, _ in sources}) != 1
+                    or any(not (detail['amount_verified'] or detail['amount_confirmed'])
+                           for _, _, _, _, detail in sources)):
                 reject('source_identity_mismatch')
                 continue
-            donor_names = {' '.join(meta.donor_name.split()) for _, meta, _, _ in sources}
+            # An official registry name may include a legal suffix omitted
+            # from the operator's correction. Compare the normalized issuer
+            # names for this explicit pair, keeping all donor fields strict.
+            from src.association_correction import _name_key
+            def normalized_names(metas):
+                return [replace(meta, organization_name=' '.join(_name_key(meta.organization_name))) for meta in metas]
+            source_metas = normalized_names(source_metas)
+            published_metas = normalized_names(published_metas)
+            corrected_values = [{event['field']: event['after'] for event in detail['corrections']}
+                                for _, _, _, _, detail in sources]
+            if any(not same(field, corrected_values[0][field], corrected_values[1][field])
+                   for field in corrected_values[0].keys() & corrected_values[1].keys()):
+                reject('prior_review')
+                continue
+            donor_names = {' '.join(meta.donor_name.split()) for _, meta, _, _, _ in sources}
             for key in pair:
                 donor_names.add(' '.join(metadata(*rows[key]).donor_name.split()))
                 sha, = entries[key]['documents']
@@ -191,23 +289,30 @@ def _review_pairs(wb, rows, entries, state, queue, base, year, fingerprint, focu
             if any(cell.comment or cell.data_type == 'f' or cell.value not in (None, '', 'לא ידוע') for cell in tax_cells):
                 reject('Protected reporting evidence')
                 continue
-        if (not _consistent_optional_fields([meta for _, meta, _, _ in sources])
-                or not _consistent_optional_fields([metadata(*rows[key]) for key in pair])):
+        if (not _consistent_optional_fields(source_metas)
+                or not _consistent_optional_fields(published_metas)):
             reject('source_identity_mismatch')
             continue
-        hashes = [sha for sha, _, _, _ in sources]
-        numbers = {meta.receipt_number for _, meta, _, _ in sources}
+        hashes = [sha for sha, _, _, _, _ in sources]
+        numbers = {meta.receipt_number for _, meta, _, _, _ in sources}
         from src.sync_workbook import _reissue_name_check
-        if _reissue_name_check([names for _, _, names, _ in sources],
-                               [(Path(sha), meta) for sha, meta, _, _ in sources]) != 'PLAIN':
+        if _reissue_name_check([names for _, _, names, _, _ in sources],
+                               [(Path(sha), meta) for sha, meta, _, _, _ in sources]) != 'PLAIN':
             reject('Protected original/copy evidence')
             continue
         if len(numbers) != 1 or len(set(hashes)) != 2:
             reject('source_identity_mismatch')
             continue
         number = numbers.pop()
-        token = digest(json.dumps([fingerprint, pair, hashes, number]).encode())
-        yield token, pair, hashes, number, corrected
+        # Prefer the row with explicit field corrections so its published
+        # values, including the operator's organization spelling, survive.
+        if corrected and not sources[0][-1]['corrections'] and sources[1][-1]['corrections']:
+            pair.reverse()
+            hashes.reverse()
+            sources.reverse()
+        details = [detail for _, _, _, _, detail in sources]
+        token = digest(json.dumps([fingerprint, pair, hashes, number, details], sort_keys=True).encode())
+        yield token, pair, hashes, number, corrected, details
 
 
 def validate_edit(scope, account, year, published, value):
@@ -225,7 +330,7 @@ def validate_edit(scope, account, year, published, value):
     published.receipt_number = value
     for other in [*_accounts(scope), 'manual']:
         if other != account and any(_possibly_same(_identity(published), _identity(row.meta))
-                                    for row in _read(scope, other, year)[0] if not row.distinct):
+                                    for row in _read(scope, other, year)[0]):
             raise ValueError('Cross-account review')
 
 
@@ -301,6 +406,7 @@ def reconcile(scope, account, year, approve=None, *, candidate=None, decision=No
         pair_blocks = []
         correction = manual_edit = None
         corrected_pair = False
+        selected_details = None
         verify_versions = historical is not None or focus is not None
         if verify_versions:
             watched = [path, catalog_path, queue_path, *dependencies]
@@ -351,7 +457,7 @@ def reconcile(scope, account, year, approve=None, *, candidate=None, decision=No
             selected = list(correction)
             decision = 'fill'
             candidate = digest(json.dumps(historical).encode())
-        for handle, pair, hashes, number, corrected in (() if historical is not None else
+        for handle, pair, hashes, number, corrected, details in (() if historical is not None else
                 _review_pairs(wb, rows, entries, state, queue, base, year, fingerprint, focus, proposed, pair_blocks if focus else None)):
             if corrected:
                 from src.combined_report import _contributors, _read
@@ -366,13 +472,13 @@ def reconcile(scope, account, year, approve=None, *, candidate=None, decision=No
                 from src.product import _accounts
                 from src.receipt_deduplication import _identity, _possibly_same
                 other_identities = [_identity(other.meta) for a in [*_accounts(scope), 'manual'] if a != account
-                                    for other in _read(scope, a, year)[0] if not other.distinct]
+                                    for other in _read(scope, a, year)[0]]
                 if any(_possibly_same(_identity(metadata(*rows[key])), other) for other in other_identities for key in pair):
                     pair_block = 'Cross-account review'
                     if candidate == handle:
                         raise ValueError(pair_block)
                     continue
-            if number and focus is not None:
+            if number and focus is not None and any(not metadata(*rows[key]).receipt_number for key in pair):
                 # The inline fill keeps the verified-number protections for both
                 # sources, including cross-account matches and reviewed cells.
                 from src.historical_review import inspect_book
@@ -392,10 +498,11 @@ def reconcile(scope, account, year, approve=None, *, candidate=None, decision=No
             if number:
                 candidates[-1]['number'] = number
             if corrected:
-                candidates[-1]['survivor'] = describe(pair[0])
+                candidates[-1].update(survivor=describe(pair[0]), evidence=details, origin='manual_confirmation')
             if candidate == handle:
                 correction = number
                 corrected_pair = corrected
+                selected_details = details
                 selected = pair
         if candidate_only and candidates and focus is not None and candidate is None and decision is None and approve is None:
             # A comparison of the selected PDFs needs no account-wide archive
@@ -427,15 +534,12 @@ def reconcile(scope, account, year, approve=None, *, candidate=None, decision=No
         if not correction or archive_filled:
             if focus is not None:
                 identities = {k: (describe(k), list(entries[k]['documents'])) for k in rows}
-            # A verified correction with an amount/date override is deliberately
-            # excluded from automatic matching. Only this approved pair can use
-            # the existing explicit archive path.
-            manual_archive = corrected_pair and archive_filled and any(
-                state['documents'][sha].get(field) is not None for key in selected
-                for sha in entries[key]['documents'] for field in ('donation_amount_override', 'donation_date_override'))
-            confirmed = selected if decision == 'duplicate' or manual_archive else None
+            # Explicit pair consent uses the archive bookkeeping, while the
+            # automatic matching path continues to require fresh verification.
+            confirmed = selected if decision == 'duplicate' or corrected_pair and archive_filled else None
             removed = filter_verified_pdf_rows(wb, entries, rows, state, base, year=year,
-                                               confirmed_pair=confirmed, focus=focus)
+                                               confirmed_pair=confirmed, focus=focus,
+                                               preserve_ids=(selected[0],) if corrected_pair and confirmed else ())
             if selected:
                 if (removed != int(decision in ('duplicate', 'fill-archive')) or selected[0] not in rows
                         or (selected[1] in rows) != (decision == 'distinct')):
@@ -489,6 +593,10 @@ def reconcile(scope, account, year, approve=None, *, candidate=None, decision=No
             from datetime import datetime, timezone
             record = dict(action='distinct' if decision == 'fill-distinct' else decision, pair=candidate, publications=selected,
                           reviewed_at=datetime.now(timezone.utc).isoformat())
+            if decision in ('duplicate', 'fill-archive', 'distinct', 'fill-distinct'):
+                record.update(origin='manual_confirmation', source_sha256s=[sha for key in selected for sha, prior in original_sources.items() if prior == key])
+                if corrected_pair:
+                    record['evidence'] = selected_details
             if manual_edit:
                 record.update(origin='manual_entry', field='receipt_number', before=manual_edit['current'], after=manual_edit['value'])
             for key in retained:

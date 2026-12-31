@@ -7,6 +7,9 @@ import pytest
 
 from test_review_phase3 import scope, NUMBER, NAME, evidence
 import web_ui
+# Import consumers before patching the shared extractor so lazy imports cannot
+# retain a previous test's source-specific mock.
+from src import historical_review, published_edit, sync_state, delta_sync
 from src.hebrew_text_normalizer import normalize_hebrew_text
 from src.pdf_text_extractor import extract_text_from_pdf_bytes, extract_text_from_pdf_pymupdf_bytes
 from src.receipt_metadata_extractor import extract_metadata
@@ -463,7 +466,8 @@ def test_delta_published_recheck_edit(scope, monkeypatch):
 
 @pytest.mark.parametrize('decision', ['fill-archive', 'fill-distinct'])
 @pytest.mark.parametrize('complete_number', [False, True])
-def test_corrected_duplicate_review(scope, monkeypatch, decision, complete_number):
+@pytest.mark.parametrize('persistent_error', [False, True])
+def test_corrected_duplicate_review(scope, monkeypatch, decision, complete_number, persistent_error):
     folder = scope.receipts / 'box' / '2023' / '02_February'
     first, second = folder / 'first.pdf', folder / 'second.pdf'
     receipt(first, 'סה"כ ₪500.00', 'מסמך ראשון')
@@ -480,13 +484,16 @@ def test_corrected_duplicate_review(scope, monkeypatch, decision, complete_numbe
         old.setattr('src.sync_state._extract_row', old_read)
         view = publish_year(scope, old)
     assert view['total'] == 501
+    if persistent_error:
+        for module in ('receipt_summary', 'published_edit', 'historical_review', 'sync_state', 'delta_sync'):
+            monkeypatch.setattr(f'src.{module}._extract_row', old_read)
     row = next(r for r in view['rows'] if r['money'] == 1)
     request = dict(id=row['id'], year=2023, revision=view['revision'])
     offer = web_ui.dispatch('receipt-edit-preview', request)
     fields = {'amount': '500'}
     if complete_number:
         fields['receipt_number'] = '73105'
-    payload = dict(request, token=offer['token'], fields=fields, verifiedFields=list(fields) if complete_number else [])
+    payload = dict(request, token=offer['token'], fields=fields, verifiedFields=list(fields) if complete_number and not persistent_error else [])
     proposal = web_ui.dispatch('receipt-edit-propose', payload)
     assert proposal['possibleDuplicates']
     web_ui.dispatch('receipt-edit-save', dict(payload, approval=proposal['approval']))
@@ -497,6 +504,10 @@ def test_corrected_duplicate_review(scope, monkeypatch, decision, complete_numbe
     plan = web_ui.dispatch('duplicate-preview', req)
     pair, = plan.get('candidates', [])
     assert pair['survivor'][-1] == '500'
+    assert pair['origin'] == 'manual_confirmation'
+    if persistent_error:
+        source = next(e for e in pair['evidence'] if e['extracted']['amount'] == '1')
+        assert source['differences']['amount'] == {'extracted':'1', 'confirmed':'500'}
     from src.user_scope import annual_report
     from src.delta_sync import _publication_catalog, managed_rows, run_delta
     from src.sync_state import receipt_corrections
@@ -534,7 +545,12 @@ def test_corrected_duplicate_review(scope, monkeypatch, decision, complete_numbe
             assert sum(len(entry['documents']) for entry in entries.values()) == 2
         catalog = _publication_catalog(scope.runtime, 'box')[1]
         from src.sync_state import digest
-        assert receipt_corrections(catalog['documents'][digest(originals[first])])['amount']['after'] == '500'
+        corrected = catalog['documents'][digest(originals[first])]
+        assert receipt_corrections(corrected)['amount']['after'] == '500'
+        resolution = [event for event in corrected['review_history'] if event.get('origin') == 'manual_confirmation']
+        assert len(resolution) == 1 and resolution[0]['action'] == ('fill-archive' if decision == 'fill-archive' else 'distinct')
+        if persistent_error:
+            assert receipt_corrections(corrected)['amount']['origin'] == 'manual_entry'
     assert all(path.read_bytes() == raw for path, raw in originals.items())
     if complete_number:
         web_ui.dispatch('import-proof', evidence())
@@ -545,7 +561,7 @@ def test_corrected_duplicate_review(scope, monkeypatch, decision, complete_numbe
 
 
 @pytest.mark.parametrize('visual', [False, True])
-@pytest.mark.parametrize('qualifier', ['', 'מצטבר ', 'שנתי ', 'מתחילת השנה '])
+@pytest.mark.parametrize('qualifier', ['מצטבר ', 'מתחילת השנה ', 'שנה קודמת '])
 def test_current_and_cumulative_totals(tmp_path, visual, qualifier):
     lines = ['סכום התרומה 100.00 ש"ח', f'סה"כ תרומות {qualifier}1200.00 ש"ח']
     if visual:
@@ -627,13 +643,17 @@ def test_cross_account_confirmed_distinct(scope, monkeypatch):
     request = dict(id=row['id'], year=2023, revision=view['revision'])
     offer = web_ui.dispatch('receipt-edit-preview', request)
     payload = dict(request, token=offer['token'], fields={'amount':'500', 'receipt_number':'73105'})
-    assert web_ui.dispatch('receipt-edit-propose', payload)['possibleDuplicates'] == []
+    with pytest.raises(web_ui.Notice):
+        web_ui.dispatch('receipt-edit-propose', payload)
+    assert web_ui.snapshot(2023)['total'] == 1001
 
 
 @pytest.mark.parametrize('lines', [
     ['סה"כ תרומות מצטבר 1200.00 ש"ח'],
     ['סה"כ', 'תרומות מצטבר', '1200.00 ש"ח'],
     ['סכום התרומה 100.00 ש"ח', 'סה"כ ₪200.00', 'סה"כ תרומות 1200.00 ש"ח'],
+    ['סכום התרומה 100.00 ש"ח', 'סה"כ תרומות 1200.00 ש"ח'],
+    ['סכום התרומה 100.00 ש"ח', 'סה"כ תרומות שנתיות 1200.00 ש"ח'],
 ])
 def test_cumulative_without_unambiguous_current_total(tmp_path, lines):
     path = tmp_path / 'sample.pdf'
@@ -759,3 +779,151 @@ def test_cross_year_missing_combined_contributor(scope, monkeypatch):
         web_ui.dispatch('receipt-edit-propose', dict(request, token=offer['token'], fields={'receipt_date':'2024-01-17'}))
     assert [path.read_bytes() for path in (source, catalog, combined)] == before
     assert not (scope.runtime / 'delta-repair-pending.json').exists()
+
+
+@pytest.mark.parametrize('field,incorrect,correct', [
+    ('organization_name', 'ארגון שגוי', NAME),
+    ('registration_number', '580123450', NUMBER),
+    ('donor_name', 'שם שגוי', 'תורם לדוגמה'),
+])
+@pytest.mark.parametrize('conflict', [False, True])
+def test_corrected_fields_pair(scope, monkeypatch, field, incorrect, correct, conflict):
+    folder = scope.receipts / 'box' / '2023' / '02_February'
+    first, second = folder / 'first.pdf', folder / 'second.pdf'
+    for path, label in ((first, 'מסמך ראשון'), (second, 'מסמך שני')):
+        receipt(path, 'סה"כ ₪500.00', label)
+    # Keep the source-specific erroneous extraction throughout comparison.
+    def extracted(path, *args, **kwargs):
+        meta = _extract_row(path, *args, **kwargs)
+        setattr(meta, field, incorrect if path == first else correct)
+        if conflict:
+            meta.donor_id = '123456789' if path == first else '987654321'
+        return meta
+    for module in ('receipt_summary', 'published_edit', 'historical_review', 'sync_state', 'delta_sync'):
+        monkeypatch.setattr(f'src.{module}._extract_row', extracted)
+    view = publish_year(scope, monkeypatch)
+    assert view['total'] == 1000
+    from src.sync_state import digest
+    row = next(r for r in view['rows'] if digest(first.read_bytes()) in r['sources'][0][2])
+    request = dict(id=row['id'], year=2023, revision=view['revision'])
+    offer = web_ui.dispatch('receipt-edit-preview', request)
+    fields = {field:correct}
+    # Registration corrections can change the registry-enriched name.
+    if field == 'registration_number' and offer['current']['organization_name'] != NAME:
+        fields['organization_name'] = NAME
+    payload = dict(request, token=offer['token'], fields=fields)
+    proposal = web_ui.dispatch('receipt-edit-propose', payload)
+    web_ui.dispatch('receipt-edit-save', dict(payload, approval=proposal['approval']))
+    req = dict(account='box', year=2023, focus=row['sources'][0][1], candidateOnly=True)
+    plan = web_ui.dispatch('duplicate-preview', req)
+    if conflict:
+        assert not plan.get('candidates') and web_ui.snapshot(2023)['total'] == 1000
+        return
+    pair, = plan['candidates']
+    assert pair['origin'] == 'manual_confirmation'
+    approval = web_ui.dispatch('duplicate-preview', dict(req, candidate=pair['token'], decision='fill-archive'))
+    web_ui.dispatch('duplicate-approve', dict(req, candidate=pair['token'], decision='fill-archive', approval=approval['approval']))
+    assert publish_year(scope, monkeypatch)['total'] == 500
+
+
+@pytest.mark.parametrize('visual', [False, True])
+@pytest.mark.parametrize('lines,expected', [
+    (['סה"כ תרומות 500 ₪'], 500),
+    (['סכום התרומות 500 ₪'], 500),
+    (['סה"כ תרומות שנתיות 500 ₪'], 500),
+    (['דמי חבר שנתיים', 'סה"כ ₪500.00'], 500),
+    (['תרומות לפעילות', 'סה"כ ₪500.00'], 500),
+    (['סכום התרומה 100.00 ש"ח', 'סה"כ תרומות מצטבר 1200.00 ש"ח'], 100),
+    (['סה"כ ₪1.00'], 1),
+])
+def test_current_receipt_description(scope, monkeypatch, visual, lines, expected):
+    # Reverse the Hebrew words and the extraction order to model visual text.
+    if visual:
+        import re
+        lines = [' '.join(re.sub(r'[א-ת"״]+', lambda m: m[0][::-1], word) for word in reversed(line.split()))
+                 for line in lines]
+    path = scope.receipts / 'box' / '2023' / '02_February' / 'sample.pdf'
+    receipt(path, *lines)
+    for reader in (extract_text_from_pdf_bytes, extract_text_from_pdf_pymupdf_bytes):
+        text = reader(path.read_bytes())
+        meta = extract_metadata(normalize_hebrew_text(text), path, text)
+        assert Decimal(meta.amount) == expected
+        assert meta.explicit_amount_verified
+    assert publish_year(scope, monkeypatch)['total'] == expected
+    from datetime import datetime, timezone
+    from unittest.mock import MagicMock
+    from src.delta_sync import run_delta
+    provider = MagicMock()
+    provider.account_dir = scope.account('box')
+    provider.fetch_emails.return_value = []
+    run_delta(provider=provider, accounts_dir=scope.accounts, receipts_dir=scope.receipts, reports_dir=scope.reports,
+              manifest_path=scope.manifest, account='box', root=scope.runtime, public_registry=scope.registry,
+              user=scope.user, identity_scope=scope.identity_scope('box'), now=datetime(2026,12,31,tzinfo=timezone.utc), year=2023)
+    run_combined(scope, 2023)
+    assert web_ui.snapshot(2023)['total'] == expected
+
+
+@pytest.mark.parametrize('pair_fill', [False, True])
+def test_legacy_number_fill_review(scope, monkeypatch, pair_fill):
+    from src.delta_sync import _publication_catalog
+    from src.private_runtime import atomic_json
+    from src.sync_state import digest
+    folder = scope.receipts / 'box' / '2023' / '02_February'
+    first, second = folder / 'first.pdf', folder / 'second.pdf'
+    receipt(first, 'סה"כ ₪500.00', 'מסמך ראשון')
+    receipt(second, 'סה"כ ₪500.00', 'מסמך שני')
+    def old_read(path, *args, **kwargs):
+        meta = _extract_row(path, *args, **kwargs)
+        if path == first:
+            meta.receipt_number = ''
+        return meta
+    with monkeypatch.context() as old:
+        old.setattr('src.sync_state._extract_row', old_read)
+        view = publish_year(scope, old)
+    row = next(r for r in view['rows'] if not r['receipt'])
+    req = dict(account='box', year=2023, focus=row['sources'][0][1], candidateOnly=True)
+    if pair_fill:
+        pair, = web_ui.dispatch('duplicate-preview', req)['candidates']
+        payload = dict(req, candidate=pair['token'], decision='fill')
+        plan = web_ui.dispatch('duplicate-preview', payload)
+        web_ui.dispatch('duplicate-approve', dict(payload, approval=plan['approval']))
+    else:
+        request = dict(id=row['id'], year=2023, revision=view['revision'])
+        offer = web_ui.dispatch('number-preview', request)
+        web_ui.dispatch('number-save', dict(request, token=offer['token'], value='73105'))
+    catalog_path, catalog = _publication_catalog(scope.runtime, 'box')
+    item = catalog['documents'][digest(first.read_bytes())]
+    event = next(event for event in item['review_history'] if event['action'] == 'field_correction')
+    original = catalog_path.read_bytes()
+    event['source_sha256'] = digest(second.read_bytes())
+    atomic_json(catalog_path, catalog)
+    assert not web_ui.dispatch('duplicate-preview', req).get('candidates')
+    catalog_path.write_bytes(original)
+    pair, = web_ui.dispatch('duplicate-preview', req)['candidates']
+    assert pair['origin'] == 'manual_confirmation'
+    payload = dict(req, candidate=pair['token'], decision='fill-archive')
+    plan = web_ui.dispatch('duplicate-preview', payload)
+    web_ui.dispatch('duplicate-approve', dict(payload, approval=plan['approval']))
+    assert publish_year(scope, monkeypatch)['total'] == 500
+
+
+def test_third_donation_after_distinct_pair(scope, monkeypatch):
+    test_asymmetric_source_pair(scope, monkeypatch, 'fill-distinct')
+    path = scope.receipts / 'box' / '2023' / '02_February' / 'third.pdf'
+    receipt(path, 'סה"כ ₪1.00', number='73106')
+    view = publish_year(scope, monkeypatch)
+    assert view['total'] == 1001
+    row = next(r for r in view['rows'] if r['receipt'] == '73106')
+    request = dict(id=row['id'], year=2023, revision=view['revision'])
+    offer = web_ui.dispatch('receipt-edit-preview', request)
+    payload = dict(request, token=offer['token'], fields={'amount':'500', 'receipt_number':'73105'})
+    proposed = web_ui.dispatch('receipt-edit-propose', payload)
+    assert set(proposed['possibleDuplicates']) == {r['sources'][0][1] for r in view['rows'] if r != row}
+    web_ui.dispatch('receipt-edit-save', dict(payload, approval=proposed['approval']))
+    after = web_ui.snapshot(2023)
+    assert after['total'] == 1500
+    assert sum(item[1] == 'possible_duplicate' for item in after['review']) == 2
+    req = dict(account='box', year=2023, focus=row['sources'][0][1], candidateOnly=True)
+    plan = web_ui.dispatch('duplicate-preview', req)
+    assert not plan.get('candidates') and plan['blocked']
+    assert publish_year(scope, monkeypatch)['total'] == 1500

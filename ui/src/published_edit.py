@@ -358,11 +358,11 @@ def edit_receipt(scope, account, year, publication, hashes, revision, action, *,
         potential = []
         for other_account in [*_accounts(scope), 'manual']:
             if other_account != account:
-                # Use the same accepted source records, exclusions and distinct
-                # decisions as COMBINED and historical correction checks.
+                # A distinct decision between two other publications cannot
+                # authorize a new cross-account duplicate introduced by this edit.
                 accepted, _ = _read(scope, other_account, target_year)
                 if any(_possibly_same(_identity(trial), _identity(other.meta))
-                       for other in accepted if not other.distinct):
+                       for other in accepted):
                     raise ValueError('Cross-account review')
                 # An unverifiable source must not make a matching indexed row
                 # disappear from the correction preflight.

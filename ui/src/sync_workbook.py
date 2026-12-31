@@ -881,7 +881,9 @@ def _verified_reissue(keys, rows, entries, state, base, *, diagnostics=None):
             if (not item.get('metadata') or item.get('review_decision', {}).get('action') in
                     {'distinct', 'existing', 'not-donation'} or item.get('verified_identifier_updates')
                     or item.get('donation_amount_override') is not None
-                    or item.get('donation_date_override') is not None):
+                    or item.get('donation_date_override') is not None
+                    or any(event.get('action') == 'field_correction' and event.get('origin') == 'manual_entry'
+                           for event in item.get('review_history', []))):
                 return reject('PROTECTED_SOURCE')
             extracted = effective_metadata(item)
             paths = document_paths(base.parent, base.name, state, [doc])
@@ -1054,7 +1056,8 @@ def filter_verified_pdf_rows(wb, entries, rows, state, receipts_base, *, year=No
 
     if confirmed_pair:
         first, second = confirmed_pair
-        if first in pairs or second in pairs:
+        if ((first in pairs or second in pairs) and
+                (pairs.get(first, (None,))[0] != second or pairs.get(second, (None,))[0] != first)):
             raise ValueError('Conflicting review')
         pairs[second] = (first, entries[first]['documents'][0])
         pairs[first] = (second, entries[first]['documents'][0])

@@ -739,6 +739,7 @@ function comparePair(account,pair){
  dialog.innerHTML='<div class="stack"><h2>בדיקת כפילות</h2>'+
   '<p>תאריך וסכום זהים אינם הוכחה לכפילות. השוו את שני המסמכים. אם אין ודאות השאירו לבדיקה.</p>'+
   pair.rows.map((row,i)=>'<button type="button" data-source="'+i+'">PDF • '+esc(row.join(' • '))+((pair.verified||pair.number||pair.survivor)&&!i?' • התרומה שתישאר באיחוד':'')+'</button>').join('')+
+  (pair.evidence?'<p>החלטה ידנית על סמך שני מסמכי המקור. בדקו את זהות התורם, מספר הקבלה, הארגון, התאריך והסכום. איחוד מאשר ששני המסמכים מתייחסים לאותה תרומה.</p>'+pair.evidence.map((source,i)=>'<div><b>PDF '+(i+1)+'</b>'+Object.keys(source.published).map(field=>'<div>'+esc(editLabels[field]||field)+': '+esc(source.published[field]||'חסר')+' • חילוץ: '+esc(source.extracted[field]||'חסר')+(source.corrections.some(event=>event.field===field)?' • '+(source.corrections.filter(event=>event.field===field).at(-1).origin==='manual_entry'?'תיקון ידני':'חילוץ מאומת'):'')+(source.differences[field]?' • נותר פער מול החילוץ; נדרש אישור ידני':'')+'</div>').join('')+'</div>').join('')+'<p>לאחר איחוד תישאר התרומה: '+esc(pair.survivor.join(' • '))+'</p>':'')+
   '<form method="dialog"><button value="">להשאיר לבדיקה</button> '+
   (pair.verified ? '<button disabled value="archive">המשך לאישור ארכיון</button>' :
    pair.number ? '<button disabled value="fill-archive">'+(needsFill?'השלמת מספר ואיחוד':'אותה תרומה — איחוד')+' • '+esc(pair.number)+'</button> '+

@@ -400,6 +400,16 @@ REVIEWED_SYNTHETIC_SOURCES['ui/src/published_edit.py'].add('48ec13e0abbbb4901899
 REVIEWED_SYNTHETIC_SOURCES['ui/src/receipt_metadata_extractor.py'].add('d6c2b427840c0eb3046ff3349198b4160e01b089286eac78f87eabcdd38bd6ac')
 REVIEWED_SYNTHETIC_SOURCES['ui/ui.js'].add('2101e4aa791220f943e202e07fe796dbeee4b5c36c59fffa48e17f31927a3319')
 
+# Bounded acceptance remediation: exact synthetic fixture and schema blob pins.
+REVIEWED_SYNTHETIC_SOURCES.setdefault('ui-tests/test_delta_reissue_product.py', set()).add('05ecf3d3f0492d69f2dcc2d385aa987bdacce80e87bfe2da0b4f2bc1eff3cbdd')
+REVIEWED_SYNTHETIC_SOURCES.setdefault('ui-tests/test_final_receipt_stabilization.py', set()).add('dbc666a57259a2a1eee37d06f7d8c12ea80dcb6c119315f83fc0668625347349')
+REVIEWED_SYNTHETIC_SOURCES.setdefault('ui/src/delta_reconcile.py', set()).add('cbc89fc22a48293ff8f0d2d0769e26b9f6cf630b42c038acf9177951e95fbc66')
+REVIEWED_SYNTHETIC_SOURCES.setdefault('ui/src/historical_review.py', set()).add('87bac98622d684a6879e963f6905f5868fdc81118aa9ae439852fcfcb5e95bde')
+REVIEWED_SYNTHETIC_SOURCES.setdefault('ui/src/published_edit.py', set()).add('b592dfc43a97fcce36c2284b2420b2cd0aab1f62ade143a5136892f01e2efef4')
+REVIEWED_SYNTHETIC_SOURCES.setdefault('ui/src/receipt_metadata_extractor.py', set()).add('6b667f06daf7422267c53a42fc887b9664d8cc0afb4065b15668c911f48530c8')
+REVIEWED_SYNTHETIC_SOURCES.setdefault('ui/src/sync_workbook.py', set()).add('1e44c5efb85caf8c6784e568de53afcc39455100074ec230ee02defd16a2ee61')
+REVIEWED_SYNTHETIC_SOURCES.setdefault('ui/ui.js', set()).add('f30b379628c4b1b3349e15f3e06f550dbaba2577fd2cf3a4b0fc81144f69520e')
+
 def _marker(text):
     key = '["\\\']?(?:' + '|'.join(sorted(PRIVATE_KEYS)) + ')["\\\']?'
     pattern = '(?<![A-Za-z0-9_-])' + key + '\\s*(?::|=|>)' + '|<' + key + '(?=\\s|/|>)' + '|^[ \\t]*\\[\\[?\\s*' + key + '(?=\\s*[\\].])' + '|^[ \\t]*' + key + '\\s*\\.[\\w.-]+\\s*='

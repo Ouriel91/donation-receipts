@@ -314,7 +314,7 @@ def inspect_book(scope, account, year, wb, entries, rows, state, queue, fingerpr
                 from src.receipt_deduplication import _possibly_same
                 if other_rows is None:
                     other_rows = [_identity(row.meta) for a in [*_accounts(scope), 'manual'] if a != account
-                                  for row in _read(scope, a, year)[0] if not row.distinct]
+                                  for row in _read(scope, a, year)[0]]
                 trial = metadata(ws, n)
                 trial.receipt_number = result['number']
                 if any(_possibly_same(_identity(trial), other) for other in other_rows):

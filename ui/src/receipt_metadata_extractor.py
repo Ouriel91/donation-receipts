@@ -532,16 +532,16 @@ def table_payment_totals(text: str) -> set[Decimal]:
 # can reverse individual Hebrew words and reorder them around the number.
 _TOTAL_LABEL = re.compile(r'(?<![א-ת])(?:ס[ה]?["״]כ|הס["״]כ|כ["״]הס|כ["״]סה|סך[ \t]+הכ[ו]?ל|ל[ו]?כה[ \t]+ךס|סכום[ \t]+כולל|ללוכ[ \t]+םוכס)(?![א-ת])')
 _AMOUNT_LABEL = re.compile(r'(?<![א-ת])(?:סכום|םוכס)(?![א-ת])')
-_DONATION_LABEL = re.compile(r'(?<![א-ת])(?:ה?תרומה|המורתה?)(?![א-ת])')
+_DONATION_LABEL = re.compile(r'(?<![א-ת])(?:ה?תרומה|המורתה?|ה?תרומות|תומורתה?)(?![א-ת])')
 _CURRENCY_LABEL = re.compile(r'₪|(?<![א-ת])(?:ש["״]ח|ח["״]ש|שקל(?: חדש)?|לקש(?: שדח)?)(?![א-ת])')
-_TOTAL_QUALIFIER = re.compile(r'(?<![א-ת])(?:לתשלום|םולשתל)(?![א-ת])')
-# Plural donation totals are aggregate evidence. Explicit annual/cumulative
-# qualifiers can also appear beside a singular donation or a bare total.
+_TOTAL_QUALIFIER = re.compile(r'(?<![א-ת])(?:לתשלום|םולשתל|ה?תרומות|תומורתה?|שנתי(?:ת|ים|ות)?|יתנש|תיתנש|םייתנש|תויתנש)(?![א-ת])')
+# Aggregate evidence requires an explicit cumulative or historical period.
 _HISTORICAL_AMOUNT_LABEL = re.compile(
-    r'(?<![א-ת])(?:תרומות|תומורת|מצטבר(?:ת|ים|ות)?|רבטצמ|תרבטצמ|םירבטצמ|תורבטצמ|'
-    r'שנתי(?:ת|ים|ות)?|יתנש|תיתנש|םייתנש|תויתנש|מתחילת השנה|הנשה תליחתמ|'
-    r'עד כה|הכ דע|קודמ(?:ת|ים|ות)?|םדוק|תמדוק|םימדוק|תומדוק)(?![א-ת])'
-    r'|\b(?:cumulative|annual|historical|year[ -]to[ -]date|YTD)\b', re.IGNORECASE)
+    r'(?<![א-ת])(?:מצטבר(?:ת|ים|ות)?|רבטצמ|תרבטצמ|םירבטצמ|תורבטצמ|'
+    r'מתחילת השנה|הנשה תליחתמ|עד כה|הכ דע|'
+    r'שנה קודמת|תמדוק הנש|שנים קודמות|תומדוק םינש|'
+    r'תקופה קודמת|תמדוק הפוקת|חודש קודם|םדוק שדוח)(?![א-ת])'
+    r'|\b(?:cumulative|historical|year[ -]to[ -]date|YTD|previous (?:year|period|month))\b', re.IGNORECASE)
 
 
 def _current_amount_text(text):
@@ -561,6 +561,14 @@ def _current_amount_text(text):
         # PDF readers may separate the qualifier, grand-total label and
         # isolated currency amount. Never discard a neighboring complete
         # current-receipt amount line.
+        # An item description containing a qualifier cannot consume a
+        # neighboring current-receipt total. Only a standalone aggregate
+        # label or an aggregate amount line has that authority.
+        remainder = _HISTORICAL_AMOUNT_LABEL.sub('', line)
+        remainder = _TOTAL_QUALIFIER.sub('', _TOTAL_LABEL.sub('', remainder))
+        remainder = _DONATION_LABEL.sub('', _AMOUNT_LABEL.sub('', remainder))
+        if not _CURRENCY_LABEL.search(line) and remainder.strip(' \t:：'):
+            continue
         adjacent = {i for i in (index - 1, index + 1) if 0 <= i < len(lines)}
         labels = {i for i in adjacent if total_only(lines[i])}
         amounts = {i for i in adjacent if currency_only(lines[i])}

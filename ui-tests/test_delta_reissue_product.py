@@ -504,21 +504,24 @@ def test_installed_patterns(env, monkeypatch, case):
             edit = dict(year=year, id=unrelated['id'], revision=view['revision'])
             token = web_ui.dispatch('number-preview', edit)['edit_token']
             web_ui.dispatch('number-save', dict(edit, token=token, value=value))
-            assert web_ui.dispatch('duplicate-preview', request)['removed'] == 1
+            assert web_ui.dispatch('duplicate-preview', request)['removed'] == 0
             group, = installation(user, selected_year=year)
             locked = next(r for r in group['rows'] if r['publication'] == unrelated['sources'][0][1])
             assert 'edit_token' not in locked and 'החלטה קודמת' in locked['explanation']
-        from src.sync_state import SyncError
+        # Manual number history requires focused consent even when the PDFs
+        # currently agree. Normal refreshes must preserve both publications.
         for refresh in (delta, lambda: publish(**args, year=year, full_report=True)):
-            with pytest.raises(SyncError, match='Preview and approve published duplicates'):
-                refresh()
+            refresh()
             assert len(web_ui.snapshot(year)['rows']) == 7
         request['focus'] = other['sources'][0][1]
-        plan = web_ui.dispatch('duplicate-preview', request)
-        comparison, = plan['comparisons']
+        plan = web_ui.dispatch('duplicate-preview', dict(request, candidateOnly=True))
+        comparison, = plan['candidates']
         assert len(set(comparison['hashes'])) == 2
         assert all(row[4] == '0017' for row in comparison['rows'])
+        assert comparison['origin'] == 'manual_confirmation'
         assert web_ui.dispatch('duplicate-preview', dict(request, focus=unrelated['sources'][0][1])) == {'removed': 0}
+        request.update(candidate=comparison['token'], decision='fill-archive')
+        plan = web_ui.dispatch('duplicate-preview', request)
         assert plan['removed'] == 1
         web_ui.dispatch('duplicate-approve', dict(request, approval=plan['approval']))
         delta()
