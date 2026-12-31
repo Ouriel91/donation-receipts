@@ -1579,11 +1579,11 @@ def dispatch(action, data):
         if action in ('number-preview', 'number-save'):
             from src.delta_reconcile import reconcile
             year = year_of(data)
-            preview = action == 'number-preview'
-            view = snapshot(year, published_only=preview)
-            verified = view['publishedSnapshotMatches'] if preview else view['publicationTrusted']
+            is_number_preview = action == 'number-preview'
+            view = snapshot(year, published_only=is_number_preview)
+            verified = view['publishedSnapshotMatches'] if is_number_preview else view['publicationTrusted']
             if not verified or not view['revision'] or view['revision'] != data.get('revision'):
-                check_publication(year, data.get('revision'), published_only=preview)
+                check_publication(year, data.get('revision'), published_only=is_number_preview)
                 raise Notice('התצוגה התיישנה. רעננו ופתחו את הקבלה מחדש.')
             matches = [r for r in view['rows'] if r['id'] == data.get('id')]
             if len(matches) != 1 or len(matches[0]['sources']) != 1:
@@ -1596,7 +1596,7 @@ def dispatch(action, data):
                         revision=data['revision'], value=data.get('value'))
             try:
                 return reconcile(scope, account, year, edit=edit,
-                                 historical=[] if preview else [data.get('token')])
+                                 historical=[] if is_number_preview else [data.get('token')])
             except Exception as exc:
                 raise correction_notice(exc) from None
         if action in ('duplicate-preview', 'duplicate-approve'):

@@ -416,6 +416,9 @@ REVIEWED_SYNTHETIC_SOURCES.setdefault('ui/src/delta_reconcile.py', set()).add('d
 REVIEWED_SYNTHETIC_SOURCES.setdefault('ui/src/receipt_metadata_extractor.py', set()).add('9c5c87445df7f66e06e71a326d1c4ec6b06270059409ada0d9f712f7161ce847')
 REVIEWED_SYNTHETIC_SOURCES.setdefault('ui/src/sync_workbook.py', set()).add('d418ccba082d4fd17596ffbed31289f4200d096e075b5413861ff56079b64ee2')
 
+# Dispatcher shadowing hotfix: exact reviewed runtime source blob.
+REVIEWED_SYNTHETIC_SOURCES.setdefault('ui/web_ui.py', set()).add('adf12e77c9b85df87c6f460d0ac81af296b0b0becb6839014fa0b2571c0c4967')
+
 def _marker(text):
     key = '["\\\']?(?:' + '|'.join(sorted(PRIVATE_KEYS)) + ')["\\\']?'
     pattern = '(?<![A-Za-z0-9_-])' + key + '\\s*(?::|=|>)' + '|<' + key + '(?=\\s|/|>)' + '|^[ \\t]*\\[\\[?\\s*' + key + '(?=\\s*[\\].])' + '|^[ \\t]*' + key + '\\s*\\.[\\w.-]+\\s*='
