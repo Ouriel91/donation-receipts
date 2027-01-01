@@ -421,6 +421,7 @@ class ReceiptMetadata:
     account: str = ""   # set by receipt_summary, not by extract_metadata
     full_source_serial: str = ""
     payment_total_verified: bool = False
+    explicit_amount_verified: bool = False
     tax_confirmation_candidate: str = ""
     receipt_scope_checked: bool = False  # Compatibility only; never infer scope proof.
     receipt_series: str = ""
@@ -508,6 +509,7 @@ _TABLE_GRAND_TOTAL = re.compile(
     rf'^[ \t]*{_TABLE_TOTAL}[ \t]*:?[ \t]*(?:\n[ \t]*)?'
     rf'(?P<before>{_TABLE_MONEY})[ \t]*{_TABLE_CURRENCY}[ \t]*$', re.MULTILINE)
 TABLE_AMOUNT_CONFLICT = 'סכומי סה״כ כספיים סותרים — דרוש אימות'
+QUANTITY_AMOUNT_REVIEW = 'טבלת כמות ללא סכום כספי חד־משמעי — דרוש אימות'
 
 
 def table_payment_totals(text: str) -> set[Decimal]:
@@ -526,11 +528,148 @@ def table_payment_totals(text: str) -> set[Decimal]:
     return values
 
 
-def _find_amount(text: str) -> str | None:
+# A total must describe money, not a count of rows or items. PDF readers
+# can reverse individual Hebrew words and reorder them around the number.
+_TOTAL_LABEL = re.compile(r'(?<![א-ת])(?:ס[ה]?["״]כ|הס["״]כ|כ["״]הס|כ["״]סה|סך[ \t]+הכ[ו]?ל|ל[ו]?כה[ \t]+ךס|סכום[ \t]+כולל|ללוכ[ \t]+םוכס)(?![א-ת])')
+_AMOUNT_LABEL = re.compile(r'(?<![א-ת])(?:סכום|םוכס)(?![א-ת])')
+_DONATION_LABEL = re.compile(r'(?<![א-ת])(?:ה?תרומה|המורתה?|ה?תרומות|תומורתה?)(?![א-ת])')
+_CURRENCY_LABEL = re.compile(r'₪|(?<![א-ת])(?:ש["״]ח|ח["״]ש|שקל(?: חדש)?|לקש(?: שדח)?)(?![א-ת])')
+_ANNUAL_TOTAL_QUALIFIER = re.compile(r'(?<![א-ת])(?:שנתי(?:ת|ים|ות)?|יתנש|תיתנש|םייתנש|תויתנש)(?![א-ת])')
+_TOTAL_QUALIFIER = re.compile(r'(?<![א-ת])(?:לתשלום|םולשתל|ה?תרומות|תומורתה?|שנתי(?:ת|ים|ות)?|יתנש|תיתנש|םייתנש|תויתנש)(?![א-ת])')
+# Aggregate evidence requires an explicit cumulative or historical period.
+_HISTORICAL_AMOUNT_LABEL = re.compile(
+    r'(?<![א-ת])(?:מצטבר(?:ת|ים|ות)?|רבטצמ|תרבטצמ|םירבטצמ|תורבטצמ|'
+    r'מתחילת השנה|הנשה תליחתמ|עד כה|הכ דע|'
+    r'שנה קודמת|תמדוק הנש|שנים קודמות|תומדוק םינש|'
+    r'תקופה קודמת|תמדוק הפוקת|חודש קודם|םדוק שדוח)(?![א-ת])'
+    r'|\b(?:cumulative|historical|year[ -]to[ -]date|YTD|previous (?:year|period|month))\b', re.IGNORECASE)
+
+
+def _current_amount_text(text):
+    lines = text.splitlines()
+    excluded = set()
+
+    def currency_only(line):
+        return _CURRENCY_LABEL.search(line) and re.fullmatch(
+            _TABLE_MONEY, _CURRENCY_LABEL.sub('', line).strip(' \t:：'))
+
+    def total_only(line):
+        return _TOTAL_LABEL.search(line) and not _TOTAL_QUALIFIER.sub('', _TOTAL_LABEL.sub('', line)).strip(' \t:：')
+
+    for index, line in enumerate(lines):
+        annual_total = bool(_TOTAL_LABEL.search(line) and _ANNUAL_TOTAL_QUALIFIER.search(line))
+        if annual_total:
+            # Annual qualifies a total only when the line is a total label
+            # and optional money, rather than an annual membership/item.
+            rest = _TOTAL_QUALIFIER.sub('', _TOTAL_LABEL.sub('', _CURRENCY_LABEL.sub('', line))).strip(' \t:：')
+            annual_total = not rest or bool(re.fullmatch(_TABLE_MONEY, rest))
+        if not annual_total and not _HISTORICAL_AMOUNT_LABEL.search(line):
+            continue
+        # PDF readers may separate the qualifier, grand-total label and
+        # isolated currency amount. Never discard a neighboring complete
+        # current-receipt amount line.
+        # An item description containing a qualifier cannot consume a
+        # neighboring current-receipt total. Only a standalone aggregate
+        # label or an aggregate amount line has that authority.
+        remainder = _HISTORICAL_AMOUNT_LABEL.sub('', line)
+        remainder = _TOTAL_QUALIFIER.sub('', _TOTAL_LABEL.sub('', remainder))
+        remainder = _DONATION_LABEL.sub('', _AMOUNT_LABEL.sub('', remainder))
+        if not annual_total and not _CURRENCY_LABEL.search(line) and remainder.strip(' \t:：'):
+            continue
+        adjacent = {i for i in (index - 1, index + 1) if 0 <= i < len(lines)}
+        labels = {i for i in adjacent if total_only(lines[i])}
+        amounts = {i for i in adjacent if currency_only(lines[i])}
+        if not (_TOTAL_LABEL.search(line) or _AMOUNT_LABEL.search(line) or _CURRENCY_LABEL.search(line) or labels or amounts):
+            continue
+        excluded.add(index)
+        if not _CURRENCY_LABEL.search(line):
+            excluded.update(amounts | labels)
+            for label in labels:
+                excluded.update(i for i in (label - 1, label + 1) if 0 <= i < len(lines) and currency_only(lines[i]))
+    # Retain line boundaries so removed aggregate evidence cannot join
+    # unrelated labels and isolated amounts into a new candidate.
+    return '\n'.join('' if index in excluded else line for index, line in enumerate(lines))
+
+
+_QUANTITY_LABEL = re.compile(r'(?<![א-ת])(?:כמות|תומכ|פריטים|םיטירפ|יחידות|תודיחי)(?![א-ת])')
+
+
+def _explicit_amount_candidates(text: str):
+    """Complete labelled monetary amounts, independent of reader word order."""
+    text = _current_amount_text(text)
     totals = table_payment_totals(text)
+    amounts = set()
+    lines = _INVISIBLE_MARKS.sub('', text).splitlines()
+    for index, line in enumerate(lines):
+        if _QUANTITY_LABEL.search(line):
+            continue
+        total = _TOTAL_LABEL.search(line)
+        donation_amount = _DONATION_LABEL.search(line)
+        if not (total or donation_amount):
+            continue
+        if not _CURRENCY_LABEL.search(line):
+            label_only = _TOTAL_QUALIFIER.sub('', _TOTAL_LABEL.sub('', line)) if total else line
+            if donation_amount:
+                label_only = _DONATION_LABEL.sub('', _AMOUNT_LABEL.sub('', label_only))
+            if not label_only.strip(' \t:：'):
+                for adjacent in lines[max(0, index-1):index] + lines[index+1:index+2]:
+                    if _CURRENCY_LABEL.search(adjacent):
+                        remainder = _CURRENCY_LABEL.sub('', adjacent).strip(' \t:：')
+                        if re.fullmatch(_TABLE_MONEY, remainder) and Decimal(remainder.replace(',', '')) > 0:
+                            (totals if total else amounts).add(Decimal(remainder.replace(',', '')))
+            continue
+        remainder = _CURRENCY_LABEL.sub('', line)
+        remainder = _TOTAL_LABEL.sub('', remainder)
+        if total:
+            remainder = _TOTAL_QUALIFIER.sub('', remainder)
+        if donation_amount:
+            remainder = _DONATION_LABEL.sub('', _AMOUNT_LABEL.sub('', remainder))
+        remainder = remainder.strip(' \t:：')
+        if re.fullmatch(_TABLE_MONEY, remainder):
+            amount = Decimal(remainder.replace(',', ''))
+            if amount > 0:
+                (totals if total else amounts).add(amount)
+    return totals, amounts
+
+
+def explicit_payment_totals(*texts: str) -> set[Decimal]:
+    totals, amounts = set(), set()
+    for text in texts:
+        grand, donation = _explicit_amount_candidates(text)
+        totals.update(grand)
+        amounts.update(donation)
+    return totals | amounts
+
+
+def _quantity_table(text):
+    return bool(re.search(r'כמות|תומכ', text) and re.search(r'מחיר|ריחמ', text))
+
+
+def _isolated_currency_amounts(text):
+    amounts = set()
+    for line in _INVISIBLE_MARKS.sub('', _current_amount_text(text)).splitlines():
+        if _CURRENCY_LABEL.search(line):
+            value = _CURRENCY_LABEL.sub('', line).strip(' \t:：')
+            if re.fullmatch(_TABLE_MONEY, value) and Decimal(value.replace(',', '')) > 0:
+                amounts.add(Decimal(value.replace(',', '')))
+    return amounts
+
+
+def _amount_fallback_text(text):
+    # A bare total followed by a count label is never a monetary amount.
+    return '\n'.join(line for line in _current_amount_text(text).splitlines() if not _QUANTITY_LABEL.search(line))
+
+
+def _find_amount(text: str) -> str | None:
+    totals = explicit_payment_totals(text)
     if totals:
         return format(next(iter(totals)), 'f') if len(totals) == 1 else None
-    text = _AMOUNT_DATE_TOKEN.sub("|", text)
+    if _quantity_table(text):
+        return None
+    if _QUANTITY_LABEL.search(text):
+        amounts = _isolated_currency_amounts(text)
+        return format(next(iter(amounts)), 'f') if len(amounts) == 1 else None
+    text = _AMOUNT_DATE_TOKEN.sub("|", _amount_fallback_text(text))
     for pattern in _AMOUNT_PATTERNS:
         match = pattern.search(text)
         if match:
@@ -649,10 +788,14 @@ def receipt_numbers_in_text(text: str, excluded: set[str] | None = None) -> set[
 
 def receipt_amounts_in_text(text: str) -> set[str]:
     """Prefer proven grand totals over quantity-like legacy matches."""
-    totals = table_payment_totals(text)
+    totals = explicit_payment_totals(text)
     if totals:
         return {format(value, 'f') for value in totals}
-    text = _AMOUNT_DATE_TOKEN.sub("|", text)
+    if _quantity_table(text):
+        return set()
+    if _QUANTITY_LABEL.search(text):
+        return {format(value, 'f') for value in _isolated_currency_amounts(text)}
+    text = _AMOUNT_DATE_TOKEN.sub("|", _amount_fallback_text(text))
     return {match.group(1) for pattern in _AMOUNT_PATTERNS
             for match in pattern.finditer(text)}
 
@@ -720,8 +863,36 @@ def institution_amount_candidates(*texts):
     return amounts
 
 
+# Whole donation title only. Both PDF engines can move the apostrophe
+# across a word boundary or move the colon inside the visual heading.
+def _abbreviated_donation_numbers(text, excluded):
+    for line in text.splitlines():
+        for pattern in _ABBREVIATED_DONATION:
+            match = pattern.fullmatch(line.strip())
+            if match and match[1] not in excluded:
+                yield match[1]
+
+
+_DONATION_WORD = r"(?:תרומה|המורת)"
+_RECEIPT_WORD = r"(?:קבלה|הלבק)"
+_ABBR = r"(?:מס|סמ)"
+_QUOTE = r"['׳’]"
+_PREFIX = rf"(?:{_ABBR}\s*{_QUOTE}\s*|{_QUOTE}{_ABBR}\s+){_RECEIPT_WORD}"
+_SUFFIX = rf"{_RECEIPT_WORD}(?:\s*{_QUOTE}\s*{_ABBR}|\s+{_ABBR}{_QUOTE})"
+_SHORT_ID = r"([0-9]{1,8})"
+_ABBREVIATED_DONATION = tuple(re.compile(pattern) for pattern in (
+    rf"{_SHORT_ID}\s*:\s*{_DONATION_WORD}\s*[-–—]\s*(?:{_PREFIX}|{_SUFFIX})",
+    rf"{_DONATION_WORD}\s*[-–—]\s*{_PREFIX}\s*:\s*{_SHORT_ID}",
+    rf"{_SHORT_ID}\s*:\s*(?:{_SUFFIX}|{_PREFIX})\s*[-–—]\s*{_DONATION_WORD}",
+    rf"{_DONATION_WORD}\s*[-–—]\s*:\s*{_SUFFIX}\s*{_SHORT_ID}",
+))
+
+
 def _find_receipt_number_in_text(text: str, excluded: set[str] | None = None) -> str | None:
     text = _without_full_tax_fields(text)
+    abbreviated = set(_abbreviated_donation_numbers(text, excluded or set()))
+    if abbreviated:
+        return next(iter(abbreviated)) if len(abbreviated) == 1 else None
     for pat in (_RECEIPT_NUM_LABEL, _RECEIPT_NUM_LABEL_REVERSED, _RECEIPT_NUM_ON_DONATION,
                 _RECEIPT_NUM_ON_DONATION_REVERSED, _RECEIPT_NUM_DONATION,
                 _RECEIPT_NUM_REVERSED, _RECEIPT_NUM_ADJACENT):
@@ -767,6 +938,7 @@ def _number_first_donation_receipts(text, excluded):
 def _additional_receipt_numbers(text: str, excluded: set[str], *, filename=False):
     patterns = (_ADDITIONAL_RECEIPT, _RC_RECEIPT, _RC_RECEIPT_VISUAL)
     if not filename:
+        yield from _abbreviated_donation_numbers(text, excluded)
         patterns += (_DASHED_RECEIPT_LABEL, _VISUAL_MARKED_RECEIPT,
                      _LOGICAL_MARKED_DONATION_RECEIPT, _VISUAL_MARKED_DONATION_RECEIPT)
     for pattern in patterns:
@@ -1012,6 +1184,7 @@ def resolve_identifier_evidence(meta: ReceiptMetadata, *sources: str, tax_layout
     receipt_headings = set()
     for text in texts:
         receipt_text = _without_full_tax_fields(text)
+        explicit_receipts.update(_abbreviated_donation_numbers(receipt_text, receipt_exclusions))
         explicit_receipts.update(_number_first_donation_receipts(receipt_text, receipt_exclusions))
         for pattern in (_RECEIPT_NUM_LABEL, _RECEIPT_NUM_LABEL_REVERSED, _MARKED_DONATION_RECEIPT,
                         _VISUAL_MARKED_DONATION_RECEIPT, _LOGICAL_MARKED_DONATION_RECEIPT,
@@ -1107,29 +1280,42 @@ def resolve_identifier_evidence(meta: ReceiptMetadata, *sources: str, tax_layout
             if INSTITUTION_AMOUNT_REVIEW not in notes:
                 notes.append(INSTITUTION_AMOUNT_REVIEW)
     if payment_layout is not None:
-        other_totals = set().union(*(table_payment_totals(text) for text in texts))
+        other_totals = explicit_payment_totals(*texts)
         meta.payment_total_verified = (len(payment_ids) == 1
                                        and receipt_candidates == payment_ids and payment_amount is not None
                                        and other_totals <= {payment_amount} and TABLE_AMOUNT_CONFLICT not in notes
                                        and IDENTIFIER_REVIEW_NOTES['receipt_number'] not in notes)
         if meta.payment_total_verified:
             meta.amount = format(payment_amount, 'f')
+            notes = [note for note in notes if note != QUANTITY_AMOUNT_REVIEW]
         else:
             meta.amount = ''
             meta.extraction_status = STATUS_NEEDS_REVIEW
             if TABLE_AMOUNT_CONFLICT not in notes:
                 notes.append(TABLE_AMOUNT_CONFLICT)
     elif not institution_serials:
+        explicit = explicit_payment_totals(*texts)
         table_totals = set().union(*(table_payment_totals(text) for text in texts))
-        if len(table_totals) == 1 and TABLE_AMOUNT_CONFLICT not in notes:
-            meta.amount = format(next(iter(table_totals)), 'f')
-            meta.payment_total_verified = True
-        elif len(table_totals) > 1 or TABLE_AMOUNT_CONFLICT in notes:
+        if len(explicit) == 1 and TABLE_AMOUNT_CONFLICT not in notes:
+            meta.amount = format(next(iter(explicit)), 'f')
+            meta.explicit_amount_verified = True
+            notes = [note for note in notes if note != QUANTITY_AMOUNT_REVIEW]
+            # Keep the existing parser-revision repair limited to the proven
+            # table layouts. New generic evidence is for intake and review.
+            meta.payment_total_verified = table_totals == explicit
+        elif any(_QUANTITY_LABEL.search(text) for text in texts) and not any(_quantity_table(text) for text in texts) and not explicit and TABLE_AMOUNT_CONFLICT not in notes:
+            isolated = set().union(*(_isolated_currency_amounts(text) for text in texts))
+            meta.amount = format(next(iter(isolated)), 'f') if len(isolated) == 1 else ''
+            if not meta.amount and QUANTITY_AMOUNT_REVIEW not in notes:
+                notes.append(QUANTITY_AMOUNT_REVIEW)
+        elif len(explicit) > 1 or TABLE_AMOUNT_CONFLICT in notes or any(_quantity_table(text) for text in texts):
             meta.amount = ''
             meta.payment_total_verified = False
+            meta.explicit_amount_verified = False
             meta.extraction_status = STATUS_NEEDS_REVIEW
-            if TABLE_AMOUNT_CONFLICT not in notes:
-                notes.append(TABLE_AMOUNT_CONFLICT)
+            note = TABLE_AMOUNT_CONFLICT if len(explicit) > 1 or TABLE_AMOUNT_CONFLICT in notes else QUANTITY_AMOUNT_REVIEW
+            if note not in notes:
+                notes.append(note)
     for field, candidates in (
         ("receipt_number", receipt_candidates), ("tax_report_number", tax_candidates),
     ):

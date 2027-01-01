@@ -70,6 +70,10 @@ class Notice(Exception):
     pass
 
 
+class DispatcherBusy(Notice):
+    pass
+
+
 def accounts():
     return _accounts(scope)
 
@@ -244,7 +248,11 @@ def credit_details(year, rows):
     return dict(year=year, rule=rule, basis=float(basis), withoutIndicator=withoutIndicator, estimate=approved_credit(year,basis))
 
 
-def check_publication(year, revision):
+def check_publication(year, revision, *, published_only=False):
+    # The receipt table is a published snapshot. Actions that rely on current
+    # source evidence validate the live source versions before making changes.
+    if safe_path(scope.runtime / 'delta-repair-pending.json').is_file():
+        raise Notice('פרסום תיקון נקטע. יש לשחזר את הגיבוי התואם לפי delta-repair-pending.json.')
     pending = publication.pending(scope)
     if pending and (year in pending.get('manual_years',[]) or any(t['year']==year for t in pending['targets'])):
         raise Notice('יש להשלים פרסום תיקון במרכז הבדיקה לפני הגשה')
@@ -257,14 +265,21 @@ def check_publication(year, revision):
             raise Notice('פרסום הדוח טרם הושלם. עדכנו את הדוח המאוחד')
     if not revision == digest(report.read_bytes()) == stamp['workbook_sha256']:
         raise Notice('הדוח השתנה. עדכנו את הדוח המאוחד ובחרו מחדש')
+    sources = {account: annual_report(scope.reports, account, year) for account in [*accounts(), 'manual']}
+    consumed = stamp['consumed_sources']
+    if published_only:
+        versions = {p.relative_to(scope.reports).as_posix(): digest(p.read_bytes()) if p.is_file() else None
+                    for p in sources.values()}
+        if versions != {name: entry['workbook_sha256'] for name, entry in consumed.items()}:
+            raise Notice('דוחות המקור השתנו. עדכנו את הדוח המאוחד')
+        return
     versions = {}
-    for a in accounts() + ['manual']:
-        p = annual_report(scope.reports, a, year)
+    for a, p in sources.items():
         catalog = _catalog(scope, a)
         rows, review = _read(scope, a, year, catalog)
         excluded = excluded_publications(catalog, year) if a == 'manual' and p.exists() else set()
         versions[p.relative_to(scope.reports).as_posix()] = _source_version(p, catalog, rows, review, excluded)
-    if versions != stamp['consumed_sources']:
+    if versions != consumed:
         raise Notice('מקורות הדוח השתנו. עדכנו את הדוח המאוחד לפני ההגשה')
 
 
@@ -575,7 +590,7 @@ def potential_update(data):
                                     digest_version=1, changed=True)
 
 
-def snapshot(year, review_paths=None):
+def snapshot(year, review_paths=None, *, published_only=False):
     paths = files(year)
     try:
         cache = registry()
@@ -592,6 +607,7 @@ def snapshot(year, review_paths=None):
     total = approved = Decimal(0)
     seen = set()
     warning = None
+    trusted = False
     revision = updated = potential_version = None
     runs = read_run_state(scope.runtime)
     def pending(account, reason, ref, path=None, sha=None, editable=False):
@@ -605,6 +621,9 @@ def snapshot(year, review_paths=None):
 
     contributors = {}
     waiting = publication.pending(scope)
+    repair_pending = safe_path(scope.runtime / 'delta-repair-pending.json').is_file()
+    if repair_pending:
+        pending('combined', 'repair_pending', str(year))
     if waiting:
         for target in waiting['targets']:
             pending(target['account'], 'review_publication_pending', str(target['year']))
@@ -661,11 +680,12 @@ def snapshot(year, review_paths=None):
         stamp = runs['reports'].get(report.relative_to(scope.reports).as_posix(),{})
         updated = stamp.get('last_change')
         try:
-            check_publication(year, revision)
+            check_publication(year, revision, published_only=published_only)
             trusted = True
         except Exception:
             trusted = False
-            warning = 'הדוח אינו תואם למקורות העדכניים. עדכנו את דוח המקור ואת הדוח המאוחד לפני הסתמכות על הסכומים'
+            warning = ('פרסום תיקון נקטע. יש לשחזר את הגיבוי התואם לפי delta-repair-pending.json.' if repair_pending else
+                       'הדוח אינו תואם למקורות העדכניים. עדכנו את דוח המקור ואת הדוח המאוחד לפני הסתמכות על הסכומים')
         with closing(openpyxl.load_workbook(BytesIO(raw))) as wb:
             ids = {x[0] for x in wb[INDEX].iter_rows(min_row=2,max_col=1,values_only=True) if x[0]}
             sources = defaultdict(list)
@@ -684,6 +704,26 @@ def snapshot(year, review_paths=None):
                     disputed.add((account,key))
                     link = cells[8].hyperlink
                     pending(account,reason,pdf or '',link.target if link else None)
+            from src.receipt_deduplication import _identity, _possibly_same
+            from src.sync_workbook import metadata as row_metadata
+            from src.sync_state import receipt_corrections
+            from src.receipt_deduplication import receipt_amount
+            distinct, entered, source_metadata = {}, {}, {}
+            for account in [*people, 'manual']:
+                for sha, item in _catalog(scope, account)['documents'].items():
+                    if item.get('review_decision', {}).get('action') == 'distinct':
+                        distinct[account, sha] = item['review_decision']
+                    entered[account, sha] = receipt_corrections(item)
+                    source_metadata[account, sha] = item.get('metadata', {})
+            identities = []
+            duplicate_review = {}
+            def separate(first, second):
+                records = [distinct.get((a, sha), {}) for uid in (first, second)
+                           for a, _, hashes in sources[uid] for sha in hashes.split(',')]
+                publications = {p for uid in (first, second) for _, p, _ in sources[uid]}
+                return any(r and not r.get('publications') for r in records) or (
+                    len(records) == 2 and records[0] == records[1] and
+                    set(records[0].get('publications', [])) == publications)
             for month, folder in MONTH_NAMES.items():
                 ws = wb[_MONTH_SHEET_NAMES[folder]]
                 cols = headers(ws)
@@ -700,6 +740,25 @@ def snapshot(year, review_paths=None):
                     if uid in seen or not sources[uid]:
                         raise Notice('מזהה תרומה חסר או כפול. בדקו את הדוח המאוחד')
                     seen.add(uid)
+                    current_meta = row_metadata(ws, n)
+                    core = _identity(current_meta)
+                    source = sources[uid]
+                    account, _, hashes = source[0]
+                    review_account = (account if len(source) == 1 and account in [*people, 'manual']
+                                      and re.fullmatch('[a-f0-9]{64}', hashes) else None)
+                    ref = f'{ws.title} {n}'
+                    for other, other_ref, other_account, other_id in identities:
+                        if not _possibly_same(core, other) or separate(uid, other_id):
+                            continue
+                        pair = dict(ids=[other_id, uid], account=review_account if review_account == other_account else None,
+                                    publications=[p for i in (other_id, uid) for _, p, _ in sources[i]])
+                        duplicate_review.setdefault(uid, pair)
+                        duplicate_review.setdefault(other_id, pair)
+                        if core == other and None not in core:
+                            warning = warning or 'חשד לכפילות בדוח. בדקו את המקורות לפני הסתמכות על הסכומים.'
+                        pending(account, 'possible_duplicate', f'{other_ref} / {ref}')
+                        review[-1].extend([None, pair])
+                    identities.append((core, ref, review_account, uid))
                     money = value(fields['amount'])
                     day = field('receipt_date')
                     try:
@@ -709,6 +768,7 @@ def snapshot(year, review_paths=None):
                     number, org = field('registration_number'),field('organization_name')
                     status = field('section46_status')
                     proof, decision, identity = [], 'unknown', None
+                    organization_mismatch = False
                     if re.fullmatch('[0-9]{9}',number):
                         identity = cache.official_identity(number)
                         if identity:
@@ -718,6 +778,7 @@ def snapshot(year, review_paths=None):
                             if not org or (_name_key(org) != _name_key(official) and
                                            any(_name_key(x) == _name_key(official) for x in variants)):
                                 org = official
+                            organization_mismatch = _name_key(org) != _name_key(official)
                         proof = list(cache._tax_evidence.get(number,[]))
                         for entry in live.state['organizations'].get(number,{}).get('evidence',[]):
                             m = entry['message']
@@ -738,13 +799,30 @@ def snapshot(year, review_paths=None):
                         months[month-1] += money
                         if eligible:
                             approved += Decimal(str(money))
-                    rows.append(dict(id=uid,eligibility=kind,org=org or 'ללא שם',number=number,receipt=field('receipt_number'),
+                    manual_fields = set()
+                    reporting_corrections = []
+                    for a, _, hashes in sources[uid]:
+                        for sha in hashes.split(','):
+                            for key, event in entered.get((a, sha), {}).items():
+                                val = org if key == 'organization_name' else getattr(current_meta, key, '')
+                                if key in ('donor_id','donor_name') and not val:
+                                    val = source_metadata.get((a, sha), {}).get(key, '')
+                                if key in ('donor_id','donor_name','organization_name'):
+                                    reporting_corrections.append([sha,key,event.get('after'),event.get('reviewed_at')])
+                                same = receipt_amount(val) == receipt_amount(event['after']) if key == 'amount' else val == event['after']
+                                if event.get('origin') == 'manual_entry' and same:
+                                    manual_fields.add(key)
+                    rows.append(dict(id=uid,manualReceipt='receipt_number' in manual_fields,manualFields=sorted(manual_fields),reportingCorrection=digest(json.dumps(sorted(reporting_corrections)).encode()) if reporting_corrections else None,eligibility=kind,org=org or 'ללא שם',
+                                     organizationMismatch=organization_mismatch,number=number,receipt=field('receipt_number'),
                                      day=donated.strftime('%d/%m/%Y'),iso=donated.isoformat(),month=month,
                                      money=money,status=status if status!=APPROVED or eligible else 'נדרש אימות מחדש',
                                      eligible=eligible,source=', '.join(a for a,p,h in sources[uid]),sources=sources[uid],
                                      donor=', '.join(sorted({donors[sha] for a,p,h in sources[uid] if a=='manual'
                                                              for sha in h.split(',') if sha in donors})),
                                      tax=reporting_text(value(fields['tax_report_number'])),proof=proof))
+            for row in rows:
+                row['duplicateReview'] = row['id'] in duplicate_review
+                row['duplicatePair'] = duplicate_review.get(row['id'])
     coverage = []
     for a in dict.fromkeys([*people, 'manual', *contributors]):
         if a in paths:
@@ -766,7 +844,8 @@ def snapshot(year, review_paths=None):
         estimate.update(reporting.summary(rows))
     if warning or not revision:
         estimate['estimate'] = None
-    return dict(sourceCoverage=coverage, publicationPending=bool(waiting),registry=registry_info, storageWarning=scope.project == ROOT and location.legacy_risk(),
+    binding = dict(publishedSnapshotMatches=trusted) if published_only else dict(publicationTrusted=trusted)
+    return dict(**binding, sourceCoverage=coverage, publicationPending=bool(waiting),repairPending=repair_pending,registry=registry_info, storageWarning=scope.project == ROOT and location.legacy_risk(),
                 workspace=household(),accounts=list(people),people=people, files=list(paths),
                 fileDates={a:datetime.fromtimestamp(p.stat().st_mtime).strftime('%d/%m/%Y %H:%M') for a,p in paths.items()},
                 months=months, total=float(total),
@@ -1373,7 +1452,7 @@ def read_only(action, data):
         if job['busy'] and previous:
             return previous
         try:
-            result = snapshot(year)
+            result = snapshot(year, published_only=True)
         except RegistryUnavailable as exc:
             return dict(registryFailure=str(exc), installation=installation_info())
         except Exception as exc:
@@ -1411,6 +1490,15 @@ def read_only(action, data):
         return raw
 
 
+def correction_notice(exc):
+    from src.historical_review import correction_error
+    if (scope.runtime / 'delta-repair-pending.json').exists():
+        exc = ValueError('Repair pending')
+    elif not isinstance(exc, (ValueError, OSError)):
+        raise exc
+    return Notice(correction_error(exc))
+
+
 def dispatch(action, data):
     global ticket, scope
     if action == 'status':
@@ -1437,7 +1525,7 @@ def dispatch(action, data):
     if scope is not None and action in ('view','excel','pdf','export-history'):
         return read_only(action,data)
     if not gate.acquire(False):
-        raise Notice('מתבצעת פעולה אחרת')
+        raise DispatcherBusy('מתבצעת פעולה אחרת')
     handed = False
     try:
         if scope is None:
@@ -1452,6 +1540,81 @@ def dispatch(action, data):
             except Exception:
                 raise Notice('לא ניתן ליצור תיקייה פרטית בנתיב הזה. בדקו הרשאות ובחרו שם חדש')
             return {}
+        if action in ('receipt-edit-preview', 'receipt-edit-propose', 'receipt-edit-save'):
+            if safe_path(scope.runtime / 'delta-repair-pending.json').is_file():
+                raise correction_notice(ValueError('Repair pending'))
+            from src.published_edit import edit_receipt
+            from src.delta_reconcile import reconcile
+            year = year_of(data)
+            view = snapshot(year, published_only=True)
+            if not view['publishedSnapshotMatches'] or view['revision'] != data.get('revision'):
+                raise Notice('התצוגה התיישנה. רעננו ופתחו את הקבלה מחדש.')
+            matches = [r for r in view['rows'] if r['id'] == data.get('id')]
+            if len(matches) != 1 or len(matches[0]['sources']) != 1:
+                raise Notice('קבלה זו מאחדת מקורות מחשבונות שונים. בדקו כל PDF ואת דוחות החשבונות לפני שינוי.')
+            account, publication_id, hashes = matches[0]['sources'][0]
+            hashes = hashes.split(',')
+            if account not in [*accounts(), 'manual'] or not hashes or not all(re.fullmatch('[a-f0-9]{64}', sha) for sha in hashes):
+                raise Notice('נדרשים מקורות מאומתים לעריכה.')
+            args = (scope, account, year, publication_id, hashes, data['revision'])
+            kwargs = dict(token=data.get('token'), fields=data.get('fields'), verified_fields=data.get('verifiedFields'))
+            try:
+                if action == 'receipt-edit-propose' or action == 'receipt-edit-save' and isinstance(data.get('fields'), dict) and set(data['fields']) == {'receipt_number'}:
+                    proposal = edit_receipt(*args, 'receipt-edit-propose', **kwargs)
+                    # A source-verified number recovery that matches another
+                    # publication must be resolved with explicit pair consent.
+                    if proposal['possibleDuplicates'] and set(proposal['changed']) == {'receipt_number'} and proposal['targetYear'] == year:
+                        number = proposal['changed']['receipt_number']
+                        pairs = reconcile(scope, account, year, focus=publication_id, proposed=number, candidate_only=True).get('candidates', []) if number else []
+                        matching = [pair for pair in pairs if pair.get('number') == proposal['changed']['receipt_number']]
+                        if matching:
+                            if action == 'receipt-edit-save':
+                                raise ValueError('Group review required')
+                            return dict(proposal, comparison=matching[0], account=account, focus=publication_id, proposed=number)
+                    if action == 'receipt-edit-propose':
+                        return proposal
+                return edit_receipt(*args, action, **kwargs, approval=data.get('approval'))
+            except Exception as exc:
+                raise correction_notice(exc) from None
+        if action in ('number-preview', 'number-save'):
+            from src.delta_reconcile import reconcile
+            year = year_of(data)
+            is_number_preview = action == 'number-preview'
+            view = snapshot(year, published_only=is_number_preview)
+            verified = view['publishedSnapshotMatches'] if is_number_preview else view['publicationTrusted']
+            if not verified or not view['revision'] or view['revision'] != data.get('revision'):
+                check_publication(year, data.get('revision'), published_only=is_number_preview)
+                raise Notice('התצוגה התיישנה. רעננו ופתחו את הקבלה מחדש.')
+            matches = [r for r in view['rows'] if r['id'] == data.get('id')]
+            if len(matches) != 1 or len(matches[0]['sources']) != 1:
+                raise Notice('לא ניתן לערוך קבלה מאוחדת או לא מזוהה')
+            row = matches[0]
+            account, publication_id, sha = row['sources'][0]
+            if not re.fullmatch('[a-f0-9]{64}', sha) or account not in [*accounts(), 'manual']:
+                raise Notice('נדרש מקור יחיד ומאומת')
+            edit = dict(publication=publication_id, sha=sha, current=row['receipt'],
+                        revision=data['revision'], value=data.get('value'))
+            try:
+                return reconcile(scope, account, year, edit=edit,
+                                 historical=[] if is_number_preview else [data.get('token')])
+            except Exception as exc:
+                raise correction_notice(exc) from None
+        if action in ('duplicate-preview', 'duplicate-approve'):
+            from src.delta_reconcile import reconcile
+            account = data.get('account')
+            if account not in [*accounts(), 'manual']:
+                raise Notice('בחרו חשבון פעיל')
+            approval = None
+            if action == 'duplicate-approve':
+                approval = data.get('approval')
+                if not isinstance(approval, str) or not re.fullmatch('[0-9a-f]{64}', approval):
+                    raise Notice('נדרשת תצוגה מקדימה חדשה')
+            try:
+                return reconcile(scope, account, year_of(data), approval,
+                                 candidate=data.get('candidate'), decision=data.get('decision'),
+                                 focus=data.get('focus'), proposed=data.get('proposed'), candidate_only=data.get('candidateOnly') is True)
+            except Exception as exc:
+                raise correction_notice(exc) from None
         if action == 'finding':
             from src.reporting import record
             with operational_lock(scope.runtime):
@@ -1508,7 +1671,7 @@ def dispatch(action, data):
         return job.copy()
     finally:
         if not handed:
-            if action not in ('plan','folder','search','proposal','evidence'):
+            if action not in ('plan','folder','search','proposal','evidence','number-preview','duplicate-preview','receipt-edit-preview','receipt-edit-propose'):
                 invalidate_views()
             gate.release()
 
@@ -1569,6 +1732,8 @@ class Request(BaseHTTPRequestHandler):
                 if not 0 < size <= 42_000_000:
                     raise Notice('בחרו קבצים עד 30 מגה בייט יחד')
                 result = dispatch(self.path[1:],json.loads(self.rfile.read(size)))
+        except DispatcherBusy as exc:
+            return self.reply({'error':str(exc)}, 400)
         except Exception as exc:
             return self.reply({'error':explain(exc)},400)
         self.reply(result,mime='application/octet-stream' if isinstance(result,bytes) else 'application/json')

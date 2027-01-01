@@ -221,7 +221,7 @@ REVIEWED_SYNTHETIC_SOURCES.update({
     'ui-tests/test_hardening.py': {'d8db98761059457aa0ee8f33b47e782350999588abc3d2760d42a91afa9d6987'},
 })
 # Only named UI entry points pass into normal text inspection.
-UI_TEXT_PATHS = frozenset(('ui-tests/browser.cjs', 'ui/icon.svg', 'ui/install.cmd', 'ui/run.cmd', 'ui/start.cmd', 'ui/ui.html', 'ui/ui.js'))
+UI_TEXT_PATHS = frozenset(('ui-tests/browser.cjs', 'ui-tests/profile_receipt_ui.cjs', 'ui/icon.svg', 'ui/install.cmd', 'ui/run.cmd', 'ui/start.cmd', 'ui/ui.html', 'ui/ui.js'))
 
 # v0.1.1-beta reviewed schema sources and offline fixtures. Keep historical pins.
 REVIEWED_SYNTHETIC_SOURCES.setdefault('ui-tests/browser.cjs', set()).add('4c3cc3ae83596c74eb71652be7c1b95be0ce28e2b0cf1a7344c74758b215d8df')
@@ -258,6 +258,166 @@ REVIEWED_SYNTHETIC_SOURCES.setdefault('ui/src/sync_workbook.py', set()).add('90d
 REVIEWED_SYNTHETIC_SOURCES.setdefault('ui/ui.js', set()).add('185deae9cf47e92b9a355930e7490dda0ed0c31865b610f1210600e1770e0ad5')
 REVIEWED_SYNTHETIC_SOURCES.setdefault('ui/web_ui.py', set()).add('3801c30da2ee77704cef59a7d80bf56b4586ad0e159e12f12f13e678327e6e72')
 
+# Reviewed reconciliation code and synthetic tests only. The schema keys
+# occur in assignments, keyword arguments and delimiter-separated variables.
+# Versions newest first, including d3726f4, e787c61, 6cbdfe0 and 4934643.
+REVIEWED_SYNTHETIC_SOURCES.setdefault('ui-tests/test_delta_reissue_product.py', set()).update({
+    '443f814826ff727d099f557e4888dbda6cc18683d8005dd9a535d8c7c777824c',
+    '3ff5e94f3dd3b1d84b7336df2640390d5b0e95247571f28bf25772c98a70e299',
+    '957dde274c87abac14c6ec34ea29f1717eb18353ca6b1b2cb972d0702bc51f94',
+    '837430f73b34f7a208a6f531c298798f22243080a4106e7cd7d78e3cddcbdc17',
+    '8d5a1336dc316e378ab48cb72d482e593951ae7991518bc38f295df5805aa985',
+    '9505d955338f3cf60aaabff92f5f553d0e3df15ce9d5ebc63c5e183fe8a23eff',
+})
+REVIEWED_SYNTHETIC_SOURCES.setdefault('ui/src/delta_reconcile.py', set()).update({
+    '7e09cfe6614f5bb1b69d77aa8998b058e1c878910733c419c50de3f55a2d782d',
+    'e5b0a2a8770144e4335206ce03a2bc096b27ef5536eb66c88e17fd2b37acf93e',
+    '9067f6a06b17569a5d5825a2b927969016b81f29b2174565bb6dad84f43b79f2',
+    'dffe52ed92b08b230343037e522cf020f58662c1c4aeea8c56aa40b62d7a7a6e',
+    'b81bf468fa1c4b31808869ba64a2f2faef0261c8d1d4b3160eeccf459b19197b',
+    'd97c46031e47fb5ac74e4d953529843c179221bd947ff4b4b63adb8fa250f425',
+})
+REVIEWED_SYNTHETIC_SOURCES.setdefault('ui/src/receipt_metadata_extractor.py', set()).update({
+    'd04a908a50675f202433714dd29465c53552851e5c44ed795c2d0fa58a1b0448',
+})
+REVIEWED_SYNTHETIC_SOURCES.setdefault('ui/src/sync_workbook.py', set()).update({
+    '876e6ddb9ce50f692f5c60cb37ad245c7d37adbc381f11667014d5189811edb5',
+    '243393fff03feb54119ee7c2fa9dd84a60e9d9aecd74ccf40a152b0cc11bff46',
+    '36eaaf9152b96c275af84f0948e209224d184b8e96847c4ae3e1d344d46e6af1',
+})
+REVIEWED_SYNTHETIC_SOURCES.setdefault('ui/ui.js', set()).update({
+    '25c8f463e9750ea5b1a92336f11d74665d4e1f834c848595e413fedae884b35a',
+    '4b25c28a05a32415d5fd201dbc7145ee46948e02e5ccd38c38c75c94b28ef182',
+    '2de9bf24494758a6923cbe9aa999c0324e08fa63293019a13aaec2c78799cadd',
+})
+REVIEWED_SYNTHETIC_SOURCES.setdefault('ui/web_ui.py', set()).update({
+    '6428684a55980c17aaab035e60f0e5ee36d0cd2ef3e972dc782b552ad497bb65',
+    '2745600c8632499ace02d0fa709ac1de1869d9311813d23574af70bcc19c53ea',
+})
+
+# Historical receipt review, masked heading diagnostic and synthetic tests.
+REVIEWED_SYNTHETIC_SOURCES.setdefault('ui/InspectHeading.py', set()).add('05a6ace56b3cc0fdcea1b3f4d85a7c1e1cee626bb4c3aa41360e49de2bf2255c')
+REVIEWED_SYNTHETIC_SOURCES.setdefault('ui/src/historical_review.py', set()).add('366ebaee7513d195c967a2bac27aabfc1b243a6fcd360d924b39d8acde50980e')
+REVIEWED_SYNTHETIC_SOURCES.setdefault('ui/src/delta_reconcile.py', set()).add('c3e33818f6e74d3fa941fbbe8d44b1c2a656087e6d6bc573bdb700251e2488be')
+REVIEWED_SYNTHETIC_SOURCES.setdefault('ui/ui.js', set()).add('ebb7f9a1275ca1d447aa51a0819f661b5874672b8dbaca7c81f77d575ef9785e')
+REVIEWED_SYNTHETIC_SOURCES.setdefault('ui/web_ui.py', set()).add('eb7e96ae2c9e3a7c4427a3f3e9d6614b9369a31206ed4c83ff119bd30661b352')
+REVIEWED_SYNTHETIC_SOURCES.setdefault('ui-tests/test_delta_reissue_product.py', set()).add('eec4d20d002c1e133cbc1e074fecf9b0354be1c4e85c1cf741ce5e2d3ce5967c')
+
+# Reviewed product source and synthetic stabilization tests.
+REVIEWED_SYNTHETIC_SOURCES.setdefault('ui-tests/browser.cjs', set()).add('2c141acf1e4434c29781467bcd487dff31744804ad9d4b6397d49b7224b099bb')
+REVIEWED_SYNTHETIC_SOURCES.setdefault('ui-tests/test_abbreviated_receipt.py', set()).add('efe8475fe3183c29290e47c25dfdbe2b2a640e24f515f93f31f0a687fb6110de')
+REVIEWED_SYNTHETIC_SOURCES.setdefault('ui-tests/test_delta_reissue_product.py', set()).add('98631438d581798506d09443d39af6c649c9c654c6fade056a583a5a463585ab')
+REVIEWED_SYNTHETIC_SOURCES.setdefault('ui/src/delta_reconcile.py', set()).add('ce6eda1f80a415b10dd3db7e4b516e324d6f7b78b5d5256133b8d96fdd30982c')
+REVIEWED_SYNTHETIC_SOURCES.setdefault('ui/src/historical_review.py', set()).add('d78e3f54cacf6844f7bd4df96e084a5e5a3146d5da8c37b682f6179906a5a296')
+REVIEWED_SYNTHETIC_SOURCES.setdefault('ui/src/receipt_metadata_extractor.py', set()).add('e70e63434f251b38c6f308b55c7af2b6fe44f712efdb64e31fb442f2c40d7e9e')
+REVIEWED_SYNTHETIC_SOURCES.setdefault('ui/src/receipt_summary.py', set()).add('e0f1ee8207c51e1fa6d767d828f55b53f42fa0a3488c16dd9e7c90387771dd71')
+REVIEWED_SYNTHETIC_SOURCES.setdefault('ui/ui.js', set()).add('26ca093898c24d07b490001ac1e1bbf1fd4b5618bc47be527456572c0bf379a8')
+REVIEWED_SYNTHETIC_SOURCES.setdefault('ui/web_ui.py', set()).add('7a31cf2566b988178c4628106874d65a29d568f7fb10fb3ac6b5124d119cd768')
+
+REVIEWED_SYNTHETIC_SOURCES.setdefault('ui-tests/test_abbreviated_receipt.py', set()).add('7611cfa4cf47d1699d4a96c87186b70500a953282b4f5be9cbaeec10cd8604df')
+
+REVIEWED_SYNTHETIC_SOURCES.setdefault('ui-tests/test_delta_reissue_product.py', set()).add('f9c19c71c37628a866cde07792e553b83d2acc60adddc198c2438f90991b0bbe')
+
+REVIEWED_SYNTHETIC_SOURCES.setdefault('ui/src/receipt_summary.py', set()).add('01e0b830639704b52fd9d7b9537cf79e82cb35ee81584430fe5d00397014b1a0')
+
+REVIEWED_SYNTHETIC_SOURCES.setdefault('ui/ui.js', set()).add('cdcf085d5c2d469ab233ef621715afa5e2a01ae383f5f1380e7c1e50dd554fdc')
+
+REVIEWED_SYNTHETIC_SOURCES.setdefault('ui/web_ui.py', set()).add('d5aa318a3acd5e3d1d7a92fe02edb1872ff5ecd3260a72dedaa6a3a94cee0473')
+
+# Receipt correction UX and synthetic March workflow.
+REVIEWED_SYNTHETIC_SOURCES.setdefault('ui-tests/browser.cjs', set()).add('a6786f95b0b25314f4254cf5e3ca4000abc44be53198fdf4344589268a7eb26b')
+REVIEWED_SYNTHETIC_SOURCES.setdefault('ui-tests/test_delta_reissue_product.py', set()).add('45ee23697e4186610362b05f896a313a92e7c1e408e1ee5be3e13ca5b3f9ef92')
+REVIEWED_SYNTHETIC_SOURCES.setdefault('ui/src/delta_reconcile.py', set()).add('0ea38d62a18ae6eb9d3400f6faad2529e2cdfe1e780fa453c46a30f0706b0faa')
+REVIEWED_SYNTHETIC_SOURCES.setdefault('ui/src/historical_review.py', set()).add('335ef56638367728c0b9b7454ac6775408afa7731d3d418fb1ebc81531da9139')
+REVIEWED_SYNTHETIC_SOURCES.setdefault('ui/src/sync_workbook.py', set()).add('f5d123ac3442a33f515967289a58144ae0c9c6eb26d0f56b4f3e5fe2c6fe62e7')
+REVIEWED_SYNTHETIC_SOURCES.setdefault('ui/ui.js', set()).add('30f41294c9544c67e0ea758c35a593db6a76c1129ed09ea2baea241526e5db44')
+REVIEWED_SYNTHETIC_SOURCES.setdefault('ui/web_ui.py', set()).add('277eaf5b2c4e4275cfd1448d070735d63f707c43de9586bcb11efe6706500849')
+
+REVIEWED_SYNTHETIC_SOURCES.setdefault('ui-tests/browser.cjs', set()).add('bbc0a5c044670fe51fd2e702a41eb01f57ec34c8428cfc52026902c71cf78547')
+REVIEWED_SYNTHETIC_SOURCES.setdefault('ui/ui.js', set()).add('840b802547980728b1c373f3dd1a6e5220c335cb24d171f97b0cda124b3c65c6')
+REVIEWED_SYNTHETIC_SOURCES.setdefault('ui/web_ui.py', set()).add('ada7bf1036d85524c53baa05946df6ec8a338ce6f2697de66f58322e43e8f2c1')
+
+REVIEWED_SYNTHETIC_SOURCES.setdefault('ui-tests/browser.cjs', set()).add('86e5f2e25887963bf30d1246d3be40860f838dbc8d178b5da436102f0b6be62d')
+REVIEWED_SYNTHETIC_SOURCES.setdefault('ui-tests/test_delta_reissue_product.py', set()).add('f65c892ff7748d19ccbbcd3c1b852b6c0096d88e6947d98b58db17ee69116255')
+# Quality inspection coordination and synthetic browser coverage.
+REVIEWED_SYNTHETIC_SOURCES.setdefault('ui-tests/browser.cjs', set()).add('d7a4d54c851c7f7ca3aa36ec64bc460335515e30f1f6ff747eb2034e8718898e')
+REVIEWED_SYNTHETIC_SOURCES.setdefault('ui/src/delta_reconcile.py', set()).add('7b00f6410dc9439af9e10a5143e86322925becfeecdb0734913c9f256114e33d')
+REVIEWED_SYNTHETIC_SOURCES.setdefault('ui/ui.js', set()).add('9784bab6340a8fb235d47e098181d8d376f2f7c31e1869b58412f53f340ac23c')
+REVIEWED_SYNTHETIC_SOURCES.setdefault('ui/web_ui.py', set()).add('1a18760dea035eae413045be14de74da4c000d30016eb3d81df8a0970836de7d')
+
+
+# Published receipt view and synthetic correction and timing fixtures.
+REVIEWED_SYNTHETIC_SOURCES.setdefault('ui/ui.js', set()).add('b5548b4033724ce76af84a45d5479052c8638b0694a972a72a9ca006c9bcaab8')
+REVIEWED_SYNTHETIC_SOURCES.setdefault('ui/web_ui.py', set()).add('37af234d001b6b27f1a21465c249f441ee4b0f7e51d04b9beb6a0f938a86faac')
+REVIEWED_SYNTHETIC_SOURCES.setdefault('ui/src/delta_reconcile.py', set()).add('5542ab74401a7c54490db08c9201d3d3f6dc26e67d9bb5013c75b55b77f2d9fc')
+REVIEWED_SYNTHETIC_SOURCES.setdefault('ui/src/historical_review.py', set()).add('2cb4c1ee4726ead6cb6dd5fd894baf54de31955c054cf6ceef6e628dcd2e02fe')
+REVIEWED_SYNTHETIC_SOURCES.setdefault('ui-tests/browser.cjs', set()).add('e1512fb1e74a1d1587bca15c160b54f5377fe79a11fad57f1b10713e1bd919f4')
+REVIEWED_SYNTHETIC_SOURCES.setdefault('ui-tests/test_delta_reissue_product.py', set()).add('b5166a3bf18ff6e3cae26d0c2985c6b87ac9c490807ad1058373322779bfb707')
+REVIEWED_SYNTHETIC_SOURCES.setdefault('ui-tests/profile_receipt_ui.py', set()).add('8939e48423d0f7e4ceabb5a7f845689b3ae8805147edaa6dac2673ccc3708837')
+
+
+# Independently reviewed source and receipt-correction test revisions.
+REVIEWED_SYNTHETIC_SOURCES.setdefault('ui/ui.js', set()).add('4309a111a390c31a0775c742e3e586c6c67f8863aa989813dd4caab62c55f753')
+REVIEWED_SYNTHETIC_SOURCES.setdefault('ui/web_ui.py', set()).add('829c82e153e0668fd88c8110a691b7ad3cb1158a2f506b5741a7d6c75f53de76')
+REVIEWED_SYNTHETIC_SOURCES.setdefault('ui/src/delta_reconcile.py', set()).add('3c32454e7342c9810c6dfd53126319a2f08e6cd7a640059a77a379cb2418d9a5')
+REVIEWED_SYNTHETIC_SOURCES.setdefault('ui-tests/browser.cjs', set()).add('175a9f07440096d7daf27856699f59eaa25f9bd7c3228cd17d269881add21d24')
+REVIEWED_SYNTHETIC_SOURCES.setdefault('ui-tests/test_delta_reissue_product.py', set()).add('43420a3539cf61f9b3905a674a42c3b41ca455facd8a20bb77864cf612cef00f')
+
+REVIEWED_SYNTHETIC_SOURCES.setdefault('ui/src/delta_reconcile.py', set()).add('34c845bba1e6a9b32c39c6c1459111b2ace55d96533334e1fbfe153021e8164a')
+
+# Final receipt stabilization: individually checked source schema literals and synthetic fixtures.
+REVIEWED_SYNTHETIC_SOURCES.setdefault('ui-tests/browser.cjs', set()).add('b0caea5d28da45dea50f67efc88ba39762c0d8de4ef7ec9d5d4572088fc82e99')
+REVIEWED_SYNTHETIC_SOURCES.setdefault('ui-tests/profile_receipt_ui.py', set()).add('7900e5fc4c1320df929c0093929e899b60b48ce1704bb0a841f41bc652756176')
+REVIEWED_SYNTHETIC_SOURCES.setdefault('ui-tests/test_delta_reissue_product.py', set()).add('f3401a69b08fba30800940a61888d2187e3bb6d395cf57d2ee91aa6013b050cc')
+REVIEWED_SYNTHETIC_SOURCES.setdefault('ui-tests/test_final_receipt_stabilization.py', set()).add('d914157c4c88d07b040fe18eb31dadecbb17d891ae5f192971a9790f24294b99')
+REVIEWED_SYNTHETIC_SOURCES.setdefault('ui/src/combined_report.py', set()).add('59d06973c4968cc1c4fb4c06be416b272148cabce23b18a1c38b23f967afb882')
+REVIEWED_SYNTHETIC_SOURCES.setdefault('ui/src/delta_reconcile.py', set()).add('62c66a3030a0712bc8f0d20d8ae60b877cb5d92de1cb08fe54936e6a765f47c1')
+REVIEWED_SYNTHETIC_SOURCES.setdefault('ui/src/historical_review.py', set()).add('d1efabb99599e95da6c9fe14403c8e5d28b2287d4617b23f877bd560b297cc48')
+REVIEWED_SYNTHETIC_SOURCES.setdefault('ui/src/manual_receipts.py', set()).add('72ca8cdecd8cd5c5b5e82129d95e674a4342de17ade14d920b86bae6664de470')
+REVIEWED_SYNTHETIC_SOURCES.setdefault('ui/src/published_edit.py', set()).add('8f1349adf64331c454ed5b8cadd0aead7c326658391c67dec871331f887a6a1b')
+REVIEWED_SYNTHETIC_SOURCES.setdefault('ui/src/receipt_metadata_extractor.py', set()).add('a80cc1fddd027e67a18f538ba283cb51fd4f722ae0a875932bc0b629aa3183a3')
+REVIEWED_SYNTHETIC_SOURCES.setdefault('ui/src/report_layout.py', set()).add('75cda7414a7cc4edce69c287bf15f99b6c24c0e62636f3f368e2115b1b674c1c')
+REVIEWED_SYNTHETIC_SOURCES.setdefault('ui/src/sync_state.py', set()).add('623305515976a9eb4a6a57390e858506b2b49c5093928faef170fb3edba06cb1')
+REVIEWED_SYNTHETIC_SOURCES.setdefault('ui/src/sync_workbook.py', set()).add('a8231782d39821c368d6f7a3c88d82b51b76c22868b4d550df5788dca13dc657')
+REVIEWED_SYNTHETIC_SOURCES.setdefault('ui/ui.js', set()).add('69f5e4660a6f4f8eabb178df5859b97604ae8f589bab03287eb1203fad0c0d1a')
+REVIEWED_SYNTHETIC_SOURCES.setdefault('ui/web_ui.py', set()).add('f110724f32f7e55ff83011673bb0085928ad96f7a051b7d61ffa935e5deae66f')
+REVIEWED_SYNTHETIC_SOURCES.setdefault('ui/web_ui.py', set()).add('0b17933511669f89084a0a5af58b97cab42b1e15d61aee57d57ef4e7783dc89c')
+REVIEWED_SYNTHETIC_SOURCES.setdefault('ui/src/delta_reconcile.py', set()).add('eff276f171c1741aa69efa17319c22de4aed8b1bd644eebd88e3dc7f695e5c95')
+REVIEWED_SYNTHETIC_SOURCES.setdefault('ui/web_ui.py', set()).add('86410cd0a3760bfd9eefa78a2b886a6b6ae66da13bb5cd4178e645b3fa08c37e')
+REVIEWED_SYNTHETIC_SOURCES.setdefault('ui/ui.js', set()).add('67f1923d9f394f0fee098fe9fee67f16c5d4010403ac25662c2147b78db03cc4')
+REVIEWED_SYNTHETIC_SOURCES.setdefault('ui-tests/test_final_receipt_stabilization.py', set()).add('dc2b4b4774e676a7b9080860fba44f92e754c76c02a6ce06241546a333b9fb44')
+REVIEWED_SYNTHETIC_SOURCES.setdefault('ui-tests/test_final_receipt_stabilization.py', set()).add('0d9f06394d397da2159377fb26751a023edc13d1b675fbfff186a508f4c9a987')
+
+
+
+# Final receipt remediation: individually inspected synthetic tests and application schema literals.
+# Retain all prior pins for history scanning; each new pin binds one exact path and blob.
+REVIEWED_SYNTHETIC_SOURCES['ui-tests/test_final_receipt_stabilization.py'].add('338f3f7a47fcf92f2119083ed052c5d9b3765298168da8d9024fd33e83032e70')
+REVIEWED_SYNTHETIC_SOURCES['ui/src/combined_report.py'].add('cfd3b7c37534d933b37d0b67da3939a31b6793b6102554f0a09700af3bfbe034')
+REVIEWED_SYNTHETIC_SOURCES['ui/src/delta_reconcile.py'].add('77c707658d682b099b4eea53a2cb63e0173cb2287b56ec777462ca743e3a98aa')
+REVIEWED_SYNTHETIC_SOURCES['ui/src/historical_review.py'].add('0fcda0d0435be02991bc256fbdb46866e02f0e3a829561923868e2b4b92c2dbb')
+REVIEWED_SYNTHETIC_SOURCES['ui/src/published_edit.py'].add('48ec13e0abbbb4901899e66f06654f1f7de7f5a5425147fc06382ef07203a0ed')
+REVIEWED_SYNTHETIC_SOURCES['ui/src/receipt_metadata_extractor.py'].add('d6c2b427840c0eb3046ff3349198b4160e01b089286eac78f87eabcdd38bd6ac')
+REVIEWED_SYNTHETIC_SOURCES['ui/ui.js'].add('2101e4aa791220f943e202e07fe796dbeee4b5c36c59fffa48e17f31927a3319')
+
+# Bounded acceptance remediation: exact synthetic fixture and schema blob pins.
+REVIEWED_SYNTHETIC_SOURCES.setdefault('ui-tests/test_delta_reissue_product.py', set()).add('05ecf3d3f0492d69f2dcc2d385aa987bdacce80e87bfe2da0b4f2bc1eff3cbdd')
+REVIEWED_SYNTHETIC_SOURCES.setdefault('ui-tests/test_final_receipt_stabilization.py', set()).add('dbc666a57259a2a1eee37d06f7d8c12ea80dcb6c119315f83fc0668625347349')
+REVIEWED_SYNTHETIC_SOURCES.setdefault('ui/src/delta_reconcile.py', set()).add('cbc89fc22a48293ff8f0d2d0769e26b9f6cf630b42c038acf9177951e95fbc66')
+REVIEWED_SYNTHETIC_SOURCES.setdefault('ui/src/historical_review.py', set()).add('87bac98622d684a6879e963f6905f5868fdc81118aa9ae439852fcfcb5e95bde')
+REVIEWED_SYNTHETIC_SOURCES.setdefault('ui/src/published_edit.py', set()).add('b592dfc43a97fcce36c2284b2420b2cd0aab1f62ade143a5136892f01e2efef4')
+REVIEWED_SYNTHETIC_SOURCES.setdefault('ui/src/receipt_metadata_extractor.py', set()).add('6b667f06daf7422267c53a42fc887b9664d8cc0afb4065b15668c911f48530c8')
+REVIEWED_SYNTHETIC_SOURCES.setdefault('ui/src/sync_workbook.py', set()).add('1e44c5efb85caf8c6784e568de53afcc39455100074ec230ee02defd16a2ee61')
+REVIEWED_SYNTHETIC_SOURCES.setdefault('ui/ui.js', set()).add('f30b379628c4b1b3349e15f3e06f550dbaba2577fd2cf3a4b0fc81144f69520e')
+
+# Three-defect remediation: exact reviewed source and synthetic test blobs.
+REVIEWED_SYNTHETIC_SOURCES.setdefault('ui-tests/test_final_receipt_stabilization.py', set()).add('fd7b4cc1271f548892ba0e7801a5bc9c38e1db4e41108dd5809c9f2936555342')
+REVIEWED_SYNTHETIC_SOURCES.setdefault('ui/src/delta_reconcile.py', set()).add('d0e1a3d0075b2f8490e153646e82151543fe5ea1afd5d67df82c9ebdd5334880')
+REVIEWED_SYNTHETIC_SOURCES.setdefault('ui/src/receipt_metadata_extractor.py', set()).add('9c5c87445df7f66e06e71a326d1c4ec6b06270059409ada0d9f712f7161ce847')
+REVIEWED_SYNTHETIC_SOURCES.setdefault('ui/src/sync_workbook.py', set()).add('d418ccba082d4fd17596ffbed31289f4200d096e075b5413861ff56079b64ee2')
+
+# Dispatcher shadowing hotfix: exact reviewed runtime source blob.
+REVIEWED_SYNTHETIC_SOURCES.setdefault('ui/web_ui.py', set()).add('adf12e77c9b85df87c6f460d0ac81af296b0b0becb6839014fa0b2571c0c4967')
 
 def _marker(text):
     key = '["\\\']?(?:' + '|'.join(sorted(PRIVATE_KEYS)) + ')["\\\']?'

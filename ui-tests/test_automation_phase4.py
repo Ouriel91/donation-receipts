@@ -5,6 +5,7 @@ import json
 import pytest
 
 from test_review_phase3 import scope, seed
+from tests.test_sync import env
 from src import automation as daily, product
 from src.private_runtime import atomic_json, file_lock, operational_lock
 from src.sync_state import SyncError
@@ -87,7 +88,7 @@ def test_reopen_read_only_and_resume(scheduled,monkeypatch):
     key = daily.binding(scope)
     record = dict(start=datetime.now().isoformat(),status='running',attempt=1)
     atomic_json(scope.runtime/'automatic-delta.json',record)
-    monkeypatch.setattr(ui,'snapshot',lambda year:dict(year=year))
+    monkeypatch.setattr(ui,'snapshot',lambda year, **kwargs:dict(year=year))
     observed = []
     def delta(**kw):
         for _ in range(2):
@@ -245,3 +246,73 @@ def test_potential_failure_preserves_completed_scan(scheduled,monkeypatch):
     assert calls==['box','second']
     run = daily.history(scheduled)
     assert run['status']=='partial' and run['stages'][2]['status']=='retryable'
+
+
+@pytest.mark.parametrize('old', [2026, 2028])
+def test_jerusalem_rollover(env, monkeypatch, old):
+    from zoneinfo import ZoneInfo
+    from tests.test_delta_sync import run, messages, state, report
+    from src import delta_sync
+    zone = ZoneInfo('Asia/Jerusalem')
+    before = datetime(old, 12, 31, 23, 59, tzinfo=zone)
+    after = before + timedelta(minutes=2)
+    new = after.year
+    status = dict(time='09:00')
+    previous = dict(start=before.replace(tzinfo=None).isoformat(), status='success')
+    assert daily.due(status, previous, after.replace(tzinfo=None)) is None
+    assert daily.due(status, previous, after.replace(tzinfo=None, hour=9)) == (f'{new}-01-01T09:00:00', 1)
+    assert ui.approved_credit(new, 500) is None
+    messages(env, [('pending', '1001', f'31/12/{old}')])
+    with monkeypatch.context() as interrupted:
+        def fail(*args, **kwargs):
+            raise OSError('interrupted write')
+        interrupted.setattr(delta_sync, 'replace_verified', fail)
+        with pytest.raises(OSError):
+            run(env, interrupted, now=before, year=None)
+    assert next(iter(state(env)['documents'].values()))['stage'] in ('validated','enriched')
+    plan = run(env, monkeypatch, now=after, year=None, plan=True)
+    assert plan['authorized_years'] == [old, new]
+    assert not report(env[0], new).exists()
+    messages(env, [('late', '1002', f'30/12/{old}'), ('new', '1003', f'01/01/{new}')])
+    first = after.replace(hour=9)
+    assert run(env, monkeypatch, now=first, year=None)['published'] == 3
+    assert all(report(env[0], year).exists() for year in (old, new))
+    assert run(env, monkeypatch, now=first+timedelta(days=1), year=None)['published'] == 0
+    assert datetime.fromisoformat(state(env)['checkpoint']) >= first
+
+
+def test_new_year_scheduled_product(scheduled, monkeypatch):
+    from datetime import timezone
+    from types import SimpleNamespace
+    from zoneinfo import ZoneInfo
+
+    zone = ZoneInfo('Asia/Jerusalem')
+    first = datetime(2027, 1, 1, 0, 1, tzinfo=zone)
+    cursor = first - timedelta(minutes=2)
+
+    class Clock(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return first.astimezone(tz) if tz else first.replace(tzinfo=None)
+
+    for account in ('box', 'second'):
+        path = scheduled.runtime / f'delta-{account}.json'
+        queue = json.loads(path.read_bytes())
+        queue['checkpoint'] = cursor.isoformat()
+        atomic_json(path, queue)
+    monkeypatch.setattr(daily, 'datetime', Clock)
+    monkeypatch.setattr(daily, 'GmailProvider', lambda path, **kw: SimpleNamespace(account_dir=path, fetch_emails=lambda: []))
+    monkeypatch.setattr(daily, 'run_product', lambda *args, **kw: product.run_product(
+        *args, **kw, now=first.astimezone(timezone.utc)))
+    assert daily.main(daily.binding(scheduled)) == 0
+    record = daily.history(scheduled)
+    assert record['status'] == 'success' and record['finished'] and record['slot'].startswith('2027-01-01')
+    for account in ('box', 'second'):
+        queue = json.loads((scheduled.runtime / f'delta-{account}.json').read_bytes())
+        assert datetime.fromisoformat(queue['checkpoint']) == first
+        assert not annual_report(scheduled.reports, account, first.year).exists()
+    for year in range(2020, 2027):
+        path = annual_report(scheduled.reports, 'manual', year)
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.touch()  # discovery checks presence only
+    assert product._known_years(scheduled, ['box','second']) == list(range(2020, 2027))

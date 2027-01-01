@@ -315,7 +315,61 @@ def _report_stamp(raw_sha, wb, versions, contributors, *, changed):
             'changed': changed}
 
 
-def run_combined(scope, year, *, lock_owner=None):
+def preflight_combined_move(scope, account, publication, year, target_year):
+    """Check known COMBINED blockers before a cross-year source publication."""
+    from src.manual_exclusion import excluded_publications
+    from src.product import _accounts
+
+    reports = read_run_state(scope.runtime)['reports']
+    for affected in (year, target_year):
+        path = annual_report(scope.reports, 'combined', affected)
+        legacy = safe_path(path.with_name(f'donation_summary_{affected}.xlsx'))
+        if legacy.exists():
+            _previous(legacy)
+            if path.exists() and path.read_bytes() != legacy.read_bytes():
+                raise ValueError('Both combined report names exist with different contents; no overwrite')
+        existing = path if path.exists() else legacy
+        _, before, _ = _previous(existing)
+        prior = reports.get(path.relative_to(scope.reports).as_posix(), {})
+        intent_path = safe_path(scope.runtime / f'combined-{affected}-intent.json')
+        uncertain = []
+        if intent_path.is_file():
+            intent = json.loads(intent_path.read_bytes())
+            if intent.get('version') != 1 or intent.get('year') != affected:
+                raise ValueError('Invalid COMBINED publication intent')
+            pending = intent['report']
+            actual = digest(before) if before is not None else None
+            if (prior.get('workbook_sha256') == pending['workbook_sha256']
+                    and prior.get('consumed_sources') == pending['consumed_sources']):
+                pass
+            elif actual == pending['workbook_sha256']:
+                prior = pending
+            elif actual is None:
+                uncertain = pending['contributors']
+            elif actual != intent['previous_sha256']:
+                raise ValueError('COMBINED workbook changed during unacknowledged publication')
+        required = {(a, source): set(hashes) for a, source, _, hashes in
+                    [*uncertain, *prior.get('contributors', [])]}
+        for source, (_, hashes) in _contributors(existing).items():
+            required.setdefault(source, set()).update(hashes)
+        available, excluded = {}, set()
+        for owner in [*_accounts(scope), 'manual']:
+            rows, _ = _read(scope, owner, affected)
+            available.update({(owner, key): row.hashes for row in rows for key in (row.publication, *row.aliases)})
+            if owner == 'manual':
+                excluded.update((owner, key) for key in excluded_publications(_catalog(scope, owner), affected))
+        if affected == year:
+            moved = (account, publication)
+            # Require the same existing source binding before retiring it.
+            if moved not in required or required[moved] != available.get(moved):
+                raise ValueError('Unverified publication move')
+            required.pop(moved)
+        if any(source not in excluded and (source not in available or not hashes <= available[source])
+               for source, hashes in required.items()):
+            raise ValueError('Publication pending')
+
+
+def run_combined(scope, year, *, lock_owner=None, moved=None):
     if not 1900 <= year <= 9998:
         raise ValueError('Invalid combined report year')
     scope.require()
@@ -351,6 +405,21 @@ def run_combined(scope, year, *, lock_owner=None):
             for source, (key, hashes) in _contributors(path).items():
                 prior_key, prior_hashes = required.get(source, (key, set()))
                 required[source] = (prior_key, prior_hashes | hashes)
+        if moved is not None:
+            account, publication, target_year, hashes = moved
+            target, = [row for row in _read(scope, account, target_year)[0]
+                       if row.publication == publication and row.hashes == set(hashes)]
+            expected = required.get((account, publication))
+            if (lock_owner is None or target_year == year or expected is None or expected[1] != target.hashes
+                    or any(publication in (row.publication, *row.aliases) for row in _read(scope, account, year)[0])):
+                raise ValueError('Unverified publication move')
+            catalog = _catalog(scope, account)
+            from src.sync_state import receipt_corrections
+            if any((event := receipt_corrections(catalog['documents'][sha]).get('receipt_date', {})).get('year') != year
+                   or event.get('target_year') != target_year or event.get('publication') != publication
+                   for sha in hashes):
+                raise ValueError('Unverified publication move')
+            required.pop((account, publication))
         previous.update({source: key for source, (key, _) in required.items()})
         accounts = []
         for folder in scope.accounts.iterdir():

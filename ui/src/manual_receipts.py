@@ -13,7 +13,7 @@ from src.private_runtime import atomic_json, new_bytes, operational_lock, safe_p
 from src.receipt_deduplication import consolidate_receipts, receipt_amount
 from src.pdf_donation_validator import donation_text_evidence
 from src.receipt_metadata_extractor import (IDENTIFIER_REVIEW_NOTES, INSTITUTION_AMOUNT_REVIEW, ReceiptMetadata, _AMOUNT_DATE_TOKEN,
-                                           _AMOUNT_TOTAL, _date_candidates, _PAYMENT_HEADING, _PAYMENT_REPORTING_FIELD,
+                                           _AMOUNT_TOTAL, _date_candidates, explicit_payment_totals, _PAYMENT_HEADING, _PAYMENT_REPORTING_FIELD,
                                            _short_tax_values, _without_full_tax_fields,
                                            receipt_amounts_in_text, receipt_numbers_in_text,
                                            has_receipt_heading, institution_receipt_numbers, institution_amount_candidates, extract_metadata)
@@ -127,7 +127,11 @@ def _inspect(path, raw, year, evidence=None, *, source_name=None):
     totals = {receipt_amount(match.group(1)) for value in texts
               for match in _AMOUNT_TOTAL.finditer(_AMOUNT_DATE_TOKEN.sub('|', value))} - {None}
     amount = receipt_amount(meta.amount)
-    amount_conflict = not meta.payment_total_verified and (totals != {amount} if totals else len(broad_amounts) > 1)
+    explicit = explicit_payment_totals(*texts)
+    if meta.explicit_amount_verified:
+        amount_conflict = explicit != {amount}
+    else:
+        amount_conflict = not meta.payment_total_verified and (totals != {amount} if totals else len(broad_amounts) > 1)
     if evidence is not None:
         evidence['extractors'] = backend_evidence(backend_text, source_name or path.name)
         if meta.full_source_serial:

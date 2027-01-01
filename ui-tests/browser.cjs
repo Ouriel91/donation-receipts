@@ -2,8 +2,9 @@ const path=require('path'),assert=require('assert')
 const {chromium}=require('playwright-core')
 let step='launch'
 ;(async()=>{
- const browser=await chromium.launch({channel:'chrome',headless:true})
+ const browser=await chromium.launch(process.env.CHROME_PATH?{executablePath:process.env.CHROME_PATH}:{channel:'chrome',headless:true})
  try {
+ if(process.argv.includes('--correction'))return await correction(browser,process.argv.at(-1))
  for(const width of [1440,390]){
   const p=await browser.newPage({locale:'he-IL',viewport:{width,height:910}})
   p.setDefaultTimeout(18000)
@@ -13,7 +14,7 @@ let step='launch'
   let automatic=false
   const calls=[]
   const rows=[1,2].map((n,i)=>({iso:'2026-01-01',money:n*300,month:n,day:'01/0'+n+'/2026',org:'עמותה לדוגמה '+n,id:String(n),receipt:String(n),eligible:true,status:'מאושר',proof:[],digital:i?'missing':'indicator',tax:i?'':'012345',sources:[[status.accounts[i],'test','synthetic']],finding:{verified:false,version:0}}))
-  const data={accounts:status.accounts,workspace:{name:'משפחה לדוגמה',owner:'דוגמה',primaryAccount:'one'},people:{one:{name:'דוגמה א',address:'one@example.invalid'},two:{name:'דוגמה ב',address:'two@example.invalid'}},revision:'demo',credit:315,creditInfo:{year:2026,basis:900,rule:[207,10354816],verified:0,pending:900},rows,files:['combined'],review:status.accounts.map(a=>[a,'review-'+a,'pdf']),potential:status.accounts.map((a,i)=>['','potential-'+a,'',i,'',false,a])}
+  const data={accounts:status.accounts,workspace:{name:'משפחה לדוגמה',owner:'דוגמה',primaryAccount:'one'},people:{one:{name:'דוגמה א',address:'one@example.invalid'},two:{name:'דוגמה ב',address:'two@example.invalid'}},revision:'demo',publicationTrusted:true,credit:315,creditInfo:{year:2026,basis:900,rule:[207,10354816],verified:0,pending:900},rows,files:['combined'],review:status.accounts.map(a=>[a,'review-'+a,'pdf']),potential:status.accounts.map((a,i)=>['','potential-'+a,'',i,'',false,a])}
   Object.assign(data,{scanned:true,locations:{reports:'C:/Demo/Reports',receipts:'C:/Demo/Receipts',exports:'C:/Demo/Exports'},
    fileDates:{combined:'19/05/2026 09:15'},registry:{count:75000,source:'official_api',updated:'2026-05-19T09:00:00Z'}})
   for(const a of data.accounts)Object.assign(data.people[a],{verified:true,connected:true,status:'מחוברת'})
@@ -48,8 +49,28 @@ let step='launch'
   const key='0'.repeat(64)
   step='home'
   await p.addInitScript(v=>sessionStorage.setItem('local',v),key)
+  await p.clock.setFixedTime(new Date('2026-12-31T21:59:00Z'))
   await p.goto('http://localhost:9797/')
   await p.waitForSelector('#digitalFilter')
+  step='year rollover and receipt edits'
+  assert.equal(await p.inputValue('#year'),'2026')
+  await p.clock.setFixedTime(new Date('2026-12-31T22:01:00Z'))
+  await p.evaluate(()=>refresh())
+  assert.equal(await p.inputValue('#year'),'2026')
+  assert.equal(await p.locator('#year option').first().getAttribute('value'),'2027')
+  const originalNumber=rows[0].receipt
+  assert.equal(await p.locator('[data-number]').count(),0)
+  rows[0].receipt=''
+  await p.evaluate(()=>refresh())
+  assert.equal(await p.getByRole('button',{name:'השלמת מספר',exact:true}).count(),1)
+  await p.route('**/receipt-edit-preview',r=>r.fulfill({status:400,json:{error:'המספר מוגן בעקבות החלטה קודמת.'}}))
+  await p.click('[data-number]')
+  assert.match(await p.innerText('dialog'),/החלטה קודמת/)
+  assert.equal(await p.locator('dialog [data-original]').count(),1)
+  assert.equal(await p.locator('#numberSave').count(),0)
+  await p.click('#numberCancel')
+  rows[0].receipt=originalNumber
+  await p.evaluate(()=>refresh())
   assert(await p.evaluate(()=>document.documentElement.dir==='rtl'&&document.documentElement.scrollWidth<=innerWidth+2))
   {
    assert.deepEqual(await p.locator('#nav button').evaluateAll(bs=>bs.map(b=>b.id.slice(2))),['guide','accounts','home','scan','review','upload','automation','report','submit'])
@@ -268,4 +289,105 @@ let step='launch'
   await p.close()
  }
  }finally{await browser.close()}
-})().catch(e=>{console.log('failed',step,e.stack.slice(0,390));process.exitCode=1})
+})().catch(e=>{console.error('failed',step,e.stack);process.exitCode=1})
+
+
+// Use the real loopback handler, dispatcher, workbooks and source PDF routes.
+async function correction(browser,origin){
+ const context=await browser.newContext()
+ const p=await context.newPage()
+ p.setDefaultTimeout(20000)
+ const requests=[],errors=[],confirmations=[]
+ context.on('request',r=>{if(r.method()==='POST')requests.push(new URL(r.url()).pathname)})
+ p.on('dialog',d=>{confirmations.push(d.message());return d.accept()})
+ p.on('pageerror',err=>errors.push(err.message))
+ await p.clock.setFixedTime(new Date('2025-04-01T12:00:00Z'))
+ const launch=origin+'/#'+'0'.repeat(64)
+ const displayed=(year)=>p.waitForFunction(year=>+displayedYear===year&&!viewLoad,year)
+ const missing=p.getByRole('button',{name:'השלמת מספר',exact:true})
+ step='installed launch'
+ await p.goto(launch)
+ await displayed(2025)
+ assert(await p.evaluate(()=>state.publishedSnapshotMatches))
+ assert.equal(await missing.count(),2)
+ assert.equal(await p.locator('[data-duplicate-review]').count(),2)
+ assert.deepEqual(requests.filter(a=>a!=='/status'),['/view'])
+ step='installed year navigation'
+ await p.selectOption('#year','2024')
+ await displayed(2024)
+ assert.equal(await p.evaluate(()=>state.publishedSnapshotMatches),false)
+ await p.selectOption('#year','2025')
+ await displayed(2025)
+ step='installed filters and refresh'
+ await p.click('#n-report')
+ await p.click('#n-review')
+ await p.click('#n-home')
+ await p.selectOption('#issue','missing')
+ assert.equal(await p.locator('#receipts tbody tr').count(),2)
+ await p.fill('#query','no match')
+ assert.equal(await p.locator('#receipts tbody tr').count(),0)
+ await p.fill('#query','')
+ await p.evaluate(async()=>{window.dispatchEvent(new Event('focus'));if(viewLoad)await viewLoad.promise})
+ await p.evaluate(()=>poll())
+ await p.click('#refresh')
+ await displayed(2025)
+ assert.equal(await missing.count(),2)
+ assert(!requests.some(a=>a==='/quality'||a==='/history-preview'||a==='/receipt-edit-preview'||a==='/duplicate-preview'))
+
+ step='installed focused editor cancellation'
+ await missing.first().click()
+ assert.equal(await p.inputValue('#numberValue'),'0017')
+ assert.equal(requests.filter(a=>a==='/receipt-edit-preview').length,1)
+ assert(!requests.includes('/duplicate-preview'))
+ await p.click('#numberSave')
+ await p.waitForSelector('dialog[data-comparison]')
+ await p.click('dialog button[value=""]')
+ assert.equal(await missing.count(),2)
+ assert.equal(requests.filter(a=>a==='/duplicate-approve').length,0)
+ await p.selectOption('#issue','')
+ assert.equal(await p.locator('#receipts tbody tr').count(),7)
+
+ step='installed unrelated corrections while duplicate unresolved'
+ for(const n of [2,3]){
+  const before=requests.filter(a=>a==='/duplicate-preview').length
+  await p.locator('tr').filter({hasText:'1000'+n}).locator('[data-edit]').click()
+  await p.fill('#numberValue','A-10'+n)
+  await p.click('#numberSave')
+  await p.waitForFunction(value=>!busy&&state.rows.some(r=>r.receipt===value),'A-10'+n)
+  assert.equal(requests.filter(a=>a==='/duplicate-preview').length,before)
+ }
+ step='installed healthy amount correction'
+ await p.locator('tr').filter({hasText:'10004'}).locator('[data-edit]').click()
+ await p.fill('#edit-amount','500')
+ await p.click('#numberSave')
+ await p.waitForFunction(()=>!busy&&state.rows.some(r=>r.receipt==='10004'&&r.money===500&&r.manualFields.includes('amount')))
+ assert.match(await p.locator('tr').filter({hasText:'10004'}).innerText(),/הוזן ידנית/)
+
+ step='installed Review screen comparison and atomic archival'
+ await p.reload()
+ await displayed(2025)
+ await p.click('#n-review')
+ await p.locator('#reviewTable [data-review-pair]').first().click()
+ const action=p.locator('button[value="fill-archive"]')
+ assert(await action.isDisabled())
+ for(const i of [0,1]){
+  const received=p.waitForResponse(r=>r.url()===origin+'/pdf')
+  const opened=p.waitForEvent('popup')
+  await p.locator('[data-source="'+i+'"]').click()
+  const source=await received
+  assert(source.ok())
+  assert((await source.body()).toString('ascii',0,5)==='%PDF-')
+  await (await opened).close()
+ }
+ await action.click()
+ await p.waitForFunction(()=>!busy&&state.rows.length===6)
+ assert.equal(await p.locator('#reviewTable [data-review-pair]').count(),0)
+ await p.click('#n-home')
+ assert.equal(await p.locator('[data-duplicate-review]').count(),0)
+ assert.equal(await p.locator('[data-number]').count(),0)
+ assert.deepEqual(await p.evaluate(()=>state.rows.map(r=>r.receipt).sort()),
+  ['0017','10004','10005','10006','A-102','A-103'])
+ assert.equal(requests.filter(a=>a==='/quality'||a==='/history-preview').length,0)
+ assert.deepEqual(errors,[])
+ await context.close()
+}

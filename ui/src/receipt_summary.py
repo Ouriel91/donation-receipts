@@ -269,25 +269,33 @@ def _extract_row(
 ) -> ReceiptMetadata:
     evidence_path = pdf_path if source_name is None else pdf_path.with_name(source_name)
     try:
-        raw_text = extract_text_from_pdf(pdf_path)
+        try:
+            raw_text = extract_text_from_pdf(pdf_path)
+        except PdfExtractionError:
+            raw_text = ""
         reader_text = raw_text
         normalized = normalize_hebrew_text(raw_text)
-        meta = _best_metadata(evidence_path, raw_text, normalized)
+        # When the primary reader has no text, only use secondary document content.
+        content_path = evidence_path if raw_text else evidence_path.with_name("sample.pdf")
+        meta = _best_metadata(content_path, raw_text, normalized)
         receipt_sources = [normalized, raw_text]
 
         try:
             raw_mupdf = extract_text_from_pdf_pymupdf(pdf_path)
         except Exception:
             raw_mupdf = ""
+        if not raw_text and not raw_mupdf:
+            raise PdfExtractionError("No readable receipt text")
         if raw_mupdf:
             norm_mupdf = normalize_hebrew_text(raw_mupdf)
-            meta_mupdf = _best_metadata(evidence_path, raw_mupdf, norm_mupdf)
+            meta_mupdf = _best_metadata(content_path, raw_mupdf, norm_mupdf)
             if _score_metadata(meta_mupdf) > _score_metadata(meta):
                 meta, raw_text, normalized = meta_mupdf, raw_mupdf, norm_mupdf
                 receipt_sources = [norm_mupdf, raw_mupdf] + receipt_sources
             else:
                 receipt_sources.extend((norm_mupdf, raw_mupdf))
 
+        meta.file_name = evidence_path.name
         if not meta.donor_id and config and config.expected_donor_ids:
             found = _find_config_donor_id(raw_text, config.expected_donor_ids)
             if not found:
