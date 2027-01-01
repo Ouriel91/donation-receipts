@@ -1,4 +1,4 @@
-# קבלות לתרומות · v0.1.1-beta
+# קבלות לתרומות · v0.1.2-beta
 
 **גרסת בטא ל־Windows x64** · [AGPL-3.0-only](LICENSE) · [הערות גרסה](ui/RELEASE_NOTES.md) · [רישיונות ותנאי הפצה](ui/THIRD_PARTY_NOTICES.md)
 
@@ -12,9 +12,9 @@
 
 ## הורדה והפעלה ראשונה
 
-[הורדת ZIP ל־Windows x64](https://github.com/Ouriel91/donation-receipts/releases/download/v0.1.1-beta/DonationReceipts-v0.1.1-beta.zip) · [קובץ אימות SHA-256](https://github.com/Ouriel91/donation-receipts/releases/download/v0.1.1-beta/DonationReceipts-v0.1.1-beta.zip.sha256) · [דף הגרסה](https://github.com/Ouriel91/donation-receipts/releases/tag/v0.1.1-beta)
+[הורדת ZIP ל־Windows x64](https://github.com/Ouriel91/donation-receipts/releases/download/v0.1.2-beta/DonationReceipts-v0.1.2-beta.zip) · [קובץ אימות SHA-256](https://github.com/Ouriel91/donation-receipts/releases/download/v0.1.2-beta/DonationReceipts-v0.1.2-beta.zip.sha256) · [דף הגרסה](https://github.com/Ouriel91/donation-receipts/releases/tag/v0.1.2-beta)
 
-1. הורידו את החבילה ואת קובץ האימות. בתיקיית ההורדה הריצו ב־PowerShell `Get-FileHash .\DonationReceipts-v0.1.1-beta.zip -Algorithm SHA256`. השוו לקובץ האימות ועצרו אם הערכים שונים.
+1. הורידו את החבילה ואת קובץ האימות. בתיקיית ההורדה הריצו ב־PowerShell `Get-FileHash .\DonationReceipts-v0.1.2-beta.zip -Algorithm SHA256`. השוו לקובץ האימות ועצרו אם הערכים שונים.
 2. לחצו על הקובץ בלחצן ימני ובחרו **חלץ הכול**. פתחו את התיקייה שחילצתם וחפשו בה את `install.cmd` ואת `start.cmd`. בחרו תיקייה מקומית פרטית מחוץ ל־OneDrive גם ליישום וגם לנתונים. אל תפעילו מתוך הארכיון.
 3. התקינו [Python 3.14 בגרסת 64 סיביות ל־Windows](https://www.python.org/downloads/windows/) עם מפעיל `py`. הגרסה שנבדקה היא 3.14.5.
 4. לחצו פעמיים על `install.cmd` והמתינו לסיום ההתקנה. דרוש חיבור לאינטרנט.
@@ -32,7 +32,7 @@
 
 בהתקנה שכבר כוללת תיבות או דוחות תגיעו לסקירה השנתית. הנתונים נשארים במקומם. לפני שדרוג גבו את הנתונים ואת ההגדרות וסגרו את היישום ואת דוחות Excel. ודאו שאין עדכון פעיל. החליפו רק את קובצי ההפצה באותו מיקום. שמרו את port.txt ואת תיקיות הנתונים וההרשאות. הפעילו install.cmd ואז start.cmd ובדקו את נתיבי המרחב, התיבות והתזמון. אל תיצרו משימה נוספת.
 
-**מגבלת בטא** ההתקנה נבדקה בפרופיל Windows אחד. שימוש בפרופיל Windows נוסף באותו מחשב טרם נבדק. אפשר לחבר כמה חשבונות Gmail באותו מרחב ביתי.
+**מגבלת בטא** בדיקות הקבלה לגרסה זו נערכו בהתקנת Windows קיימת. התקנה נקייה מהחבילה החדשה ושימוש בפרופיל Windows נוסף טרם נבדקו. אפשר לחבר כמה חשבונות Gmail באותו מרחב ביתי.
 
 ## המרחב הביתי והתיבות שלכם
 
