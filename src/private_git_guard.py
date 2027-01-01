@@ -419,6 +419,9 @@ REVIEWED_SYNTHETIC_SOURCES.setdefault('ui/src/sync_workbook.py', set()).add('d41
 # Dispatcher shadowing hotfix: exact reviewed runtime source blob.
 REVIEWED_SYNTHETIC_SOURCES.setdefault('ui/web_ui.py', set()).add('adf12e77c9b85df87c6f460d0ac81af296b0b0becb6839014fa0b2571c0c4967')
 
+# v0.1.2-beta: exact version-label-only revision of the reviewed UI source.
+REVIEWED_SYNTHETIC_SOURCES.setdefault('ui/web_ui.py', set()).add('3e5be6cf8f8e090e412fbb119a75c5a93f5a2ba10f1683156203fcd6b094a8ab')
+
 def _marker(text):
     key = '["\\\']?(?:' + '|'.join(sorted(PRIVATE_KEYS)) + ')["\\\']?'
     pattern = '(?<![A-Za-z0-9_-])' + key + '\\s*(?::|=|>)' + '|<' + key + '(?=\\s|/|>)' + '|^[ \\t]*\\[\\[?\\s*' + key + '(?=\\s*[\\].])' + '|^[ \\t]*' + key + '\\s*\\.[\\w.-]+\\s*='
